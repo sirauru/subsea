@@ -11,9 +11,13 @@
         "benchmark": "tsx scripts/run-benchmarks.ts"
     },
     "dependencies": {
+        "@once-ui-system/core": "^3.3.1",
+        "@tailwindcss/postcss": "^4.3.5",
         "next": "^16.5.0",
+        "postcss": "^8.5.34",
         "react": "^19.3.1",
-        "react-dom": "^19.3.1"
+        "react-dom": "^19.3.1",
+        "tailwindcss": "^4.3.5"
     },
     "devDependencies": {
         "@types/node": "^26.6.11",

@@ -1,0 +1,63 @@
+@import "@once-ui-system/core/css/styles.css";
+@import "@once-ui-system/core/css/tokens.css";
+@import "@once-ui-system/core/tailwind.css";
+@import "tailwindcss";
+
+:root {
+    --font-heading: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-body: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-label: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-code: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html[data-theme="dark"] {
+    --page-background: #07090e;
+    --surface-background: #0d121b;
+}
+
+html,
+body {
+    background-color: var(--page-background, #07090e);
+    color: var(--neutral-on-background-strong);
+    font-family: var(--font-body);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+}
+
+.tabular-mono {
+    font-family: var(--font-code);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+html {
+    scroll-behavior: smooth;
+}
+
+#hero,
+#probe,
+#telemetry,
+#leaderboard,
+#isp-cables,
+#methodology {
+    scroll-margin-top: 84px;
+}
+
+@media (max-width: 767px) {
+    #hero,
+    #probe,
+    #telemetry,
+    #leaderboard,
+    #isp-cables,
+    #methodology {
+        scroll-margin-top: 76px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html {
+        scroll-behavior: auto;
+    }
+}

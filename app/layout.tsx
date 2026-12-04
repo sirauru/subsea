@@ -1,5 +1,19 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { Geist, Geist_Mono } from "next/font/google";
+import "./globals.css";
+
+const geistSans = Geist({
+    subsets: ["latin"],
+    variable: "--font-geist-sans",
+    display: "swap",
+});
+
+const geistMono = Geist_Mono({
+    subsets: ["latin"],
+    variable: "--font-geist-mono",
+    display: "swap",
+});
 
 export const metadata: Metadata = {
     title: "SUBSEA — SEA Latency & Cloud Edge Tracker",
@@ -9,7 +23,21 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
     return (
-        <html lang="en" data-theme="dark">
+        <html
+            lang="en"
+            className={`${geistSans.variable} ${geistMono.variable}`}
+            data-theme="dark"
+            data-neutral="slate"
+            data-brand="cyan"
+            data-accent="blue"
+            data-solid="color"
+            data-solid-style="flat"
+            data-border="conservative"
+            data-surface="filled"
+            data-viz-style="categorical"
+            data-density="compact"
+            suppressHydrationWarning
+        >
             <body>{children}</body>
         </html>
     );
