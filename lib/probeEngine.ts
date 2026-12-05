@@ -1,0 +1,418 @@
+import dns from "node:dns/promises";
+import net from "node:net";
+import { performance } from "node:perf_hooks";
+
+export interface ProbeSampleResult {
+    index: number;
+    kind: "cold" | "warm";
+    ms: number;
+    status: number;
+}
+
+export interface ProbeExecutionResult {
+    url: string;
+    normalizedUrl: string;
+    hostname: string;
+    resolvedIp: string;
+    probeOrigin: string;
+    timestamp: string;
+    httpStatus: number;
+    coldMs: number;
+    samples: ProbeSampleResult[];
+    stats: {
+        min: number;
+        avg: number;
+        p50: number;
+        p95: number;
+        max: number;
+    };
+    headers: Record<string, string>;
+}
+
+type RequestHeaders = Record<string, string | string[] | undefined>;
+
+const ALLOWED_PORTS = new Set(["", "80", "443", "8080", "8443"]);
+
+const BLOCKED_HOSTNAMES = new Set([
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",
+    "metadata.goog",
+]);
+
+const SAFE_HEADER_ALLOWLIST = [
+    "cf-ray",
+    "cf-cache-status",
+    "x-vercel-id",
+    "x-vercel-cache",
+    "x-cache",
+    "x-amz-cf-pop",
+    "x-served-by",
+    "fly-request-id",
+    "server",
+    "via",
+    "alt-svc",
+] as const;
+
+/*
+ * DOCU: Builds a probe origin label from the edge headers of the incoming request
+ * @param {RequestHeaders} reqHeaders - Incoming request headers
+ * @returns {string} - Origin label such as SIN1 · VERCEL EDGE
+ *
+ */
+export function detectProbeOrigin(reqHeaders?: RequestHeaders): string {
+    const vercelId = reqHeaders?.["x-vercel-id"];
+    if (typeof vercelId === "string" && vercelId.length > 0) {
+        const pop = vercelId.split("::")[0]?.split("-")[0];
+        if (pop) return `${pop.toUpperCase()} · VERCEL EDGE`;
+    }
+
+    const flyRegion = reqHeaders?.["fly-region"];
+    if (typeof flyRegion === "string" && flyRegion.length > 0) {
+        return `${flyRegion.toUpperCase()} · FLY EDGE`;
+    }
+
+    const cfRay = reqHeaders?.["cf-ray"];
+    if (typeof cfRay === "string" && cfRay.includes("-")) {
+        const colo = cfRay.split("-").pop();
+        if (colo) return `${colo.toUpperCase()} · CLOUDFLARE`;
+    }
+
+    if (process.env.CLOUD_REGION) {
+        return `${process.env.CLOUD_REGION.toUpperCase()} · EDGE NODE`;
+    }
+
+    return "LOCAL / EDGE NODE";
+}
+
+function ipv4ToInt(ip: string): number | null {
+    const parts = ip.split(".");
+    if (parts.length !== 4) return null;
+
+    let num = 0;
+    for (const part of parts) {
+        if (!/^\d{1,3}$/.test(part)) return null;
+        const octet = Number(part);
+        if (octet < 0 || octet > 255) return null;
+        num = (num << 8) | octet;
+    }
+    return num >>> 0;
+}
+
+function isBlockedIpv4(ip: string): boolean {
+    const n = ipv4ToInt(ip);
+    if (n === null) return true;
+
+    const first = (n >>> 24) & 0xff;
+    const second = (n >>> 16) & 0xff;
+    const third = (n >>> 8) & 0xff;
+
+    if (first === 0) return true;
+    if (first === 10) return true;
+    if (first === 100 && second >= 64 && second <= 127) return true;
+    if (first === 127) return true;
+    if (first === 169 && second === 254) return true;
+    if (first === 172 && second >= 16 && second <= 31) return true;
+    if (first === 192 && second === 0 && third === 0) return true;
+    if (first === 192 && second === 0 && third === 2) return true;
+    if (first === 192 && second === 168) return true;
+    if (first === 198 && (second === 18 || second === 19)) return true;
+    if (first === 198 && second === 51 && third === 100) return true;
+    if (first === 203 && second === 0 && third === 113) return true;
+    if (first >= 224) return true;
+    return false;
+}
+
+function isBlockedIpv6(rawIp: string): boolean {
+    const ip = rawIp.toLowerCase().split("%")[0];
+
+    if (ip === "::" || ip === "::1" || ip === "0:0:0:0:0:0:0:0" || ip === "0:0:0:0:0:0:0:1") {
+        return true;
+    }
+
+    if (ip.startsWith("::ffff:")) {
+        const rest = ip.slice(7);
+        if (net.isIPv4(rest)) {
+            return isBlockedIpv4(rest);
+        }
+
+        const hexParts = rest.split(":");
+        if (hexParts.length === 2) {
+            const hi = Number.parseInt(hexParts[0], 16);
+            const lo = Number.parseInt(hexParts[1], 16);
+            if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+                const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+                return isBlockedIpv4(ipv4);
+            }
+        }
+        return true;
+    }
+
+    if (ip.startsWith("fc") || ip.startsWith("fd")) return true;
+    if (/^fe[89ab]/.test(ip)) return true;
+    if (ip.startsWith("ff")) return true;
+
+    return false;
+}
+
+/*
+ * DOCU: Checks if an IP address is private, loopback, link-local, reserved or invalid
+ * @param {string} ip - IPv4 or IPv6 address
+ * @returns {boolean} - True when the address must not be probed
+ *
+ */
+export function isBlockedIpAddress(ip: string): boolean {
+    const version = net.isIP(ip);
+    if (version === 4) return isBlockedIpv4(ip);
+    if (version === 6) return isBlockedIpv6(ip);
+    return true;
+}
+
+/*
+ * DOCU: Parses user input into a safe http or https URL
+ * @param {string} rawInput - URL or hostname typed by the user
+ * @returns {URL} - Validated URL object
+ * @throws {Error} - Bad format, bad protocol, credentials, blocked port, blocked hostname or blocked IP
+ *
+ */
+export function normalizeAndValidateUrl(rawInput: string): URL {
+    if (typeof rawInput !== "string") {
+        throw new Error("Target URL must be a string.");
+    }
+
+    const trimmed = rawInput.trim();
+    if (!trimmed || trimmed.length > 2048) {
+        throw new Error("Please provide a valid URL between 1 and 2048 characters.");
+    }
+
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+        ? trimmed
+        : `https://${trimmed}`;
+
+    let parsed: URL;
+    try {
+        parsed = new URL(withScheme);
+    } catch {
+        throw new Error("Invalid URL format. Example: https://cloudflare.com");
+    }
+
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("Only http:// and https:// protocols are permitted.");
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error("Embedded credentials in URLs are not permitted.");
+    }
+    if (!ALLOWED_PORTS.has(parsed.port)) {
+        throw new Error("Only standard web ports (80, 443, 8080, 8443) are permitted.");
+    }
+
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!hostname) {
+        throw new Error("URL must include a valid hostname.");
+    }
+
+    if (
+        BLOCKED_HOSTNAMES.has(hostname) ||
+        hostname.endsWith(".localhost") ||
+        hostname.endsWith(".local") ||
+        hostname.endsWith(".internal") ||
+        hostname.endsWith(".arpa")
+    ) {
+        throw new Error("Loopback and private internal hostnames are blocked.");
+    }
+
+    if (net.isIP(hostname) !== 0 && isBlockedIpAddress(hostname)) {
+        throw new Error("Private, loopback, and link-local IP addresses are blocked.");
+    }
+
+    return parsed;
+}
+
+/*
+ * DOCU: Resolves the hostname and rejects targets that point to a restricted network
+ * @param {URL} parsedUrl - URL from normalizeAndValidateUrl
+ * @returns {Promise<string>} - First resolved public IP address
+ * @throws {Error} - Restricted range, DNS timeout, DNS failure or no records
+ *
+ */
+export async function assertPublicTarget(parsedUrl: URL): Promise<string> {
+    const hostname = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+
+    if (net.isIP(hostname) !== 0) {
+        if (isBlockedIpAddress(hostname)) {
+            throw new Error("Target IP resolves to a restricted network range.");
+        }
+        return hostname;
+    }
+
+    const lookupPromise = dns.lookup(hostname, { all: true, verbatim: true });
+    const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("DNS resolution timed out.")), 3000)
+    );
+
+    let records: { address: string; family: number }[];
+    try {
+        records = await Promise.race([lookupPromise, timeoutPromise]);
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : "DNS resolution failed.";
+        throw new Error(msg.includes("timed out") ? msg : `Unable to resolve host ${hostname}.`);
+    }
+
+    if (!records || records.length === 0) {
+        throw new Error(`No DNS records found for ${hostname}.`);
+    }
+
+    for (const record of records) {
+        if (isBlockedIpAddress(record.address)) {
+            throw new Error("Target resolves to a restricted private or loopback network.");
+        }
+    }
+
+    return records[0].address;
+}
+
+/*
+ * DOCU: Returns a percentile using linear interpolation
+ * @param {number[]} sortedValues - Values sorted ascending
+ * @param {number} p - Percentile from 0 to 100
+ * @returns {number} - Interpolated value, 0 for an empty list
+ *
+ */
+export function percentile(sortedValues: number[], p: number): number {
+    if (sortedValues.length === 0) return 0;
+    if (sortedValues.length === 1) return sortedValues[0];
+
+    const idx = (p / 100) * (sortedValues.length - 1);
+    const lo = Math.floor(idx);
+    const hi = Math.ceil(idx);
+    if (lo === hi) return sortedValues[lo];
+
+    const frac = idx - lo;
+    return sortedValues[lo] + (sortedValues[hi] - sortedValues[lo]) * frac;
+}
+
+function round1(n: number): number {
+    return Math.round(n * 10) / 10;
+}
+
+function extractSafeHeaders(headers: Headers): Record<string, string> {
+    const safe: Record<string, string> = {};
+    for (const key of SAFE_HEADER_ALLOWLIST) {
+        const val = headers.get(key);
+        if (val) {
+            safe[key] = val.slice(0, 120);
+        }
+    }
+    return safe;
+}
+
+/*
+ * DOCU: Sends one GET request and times the wait for response headers
+ * @param {string} targetUrl - Validated URL
+ * @returns {Promise<{ ms: number; status: number; headers: Headers }>} - Time to first byte, HTTP status and response headers
+ * @throws {Error} - Network failure or 8 second timeout
+ *
+ */
+async function singleHttpProbe(targetUrl: string): Promise<{
+    ms: number;
+    status: number;
+    headers: Headers;
+}> {
+    const start = performance.now();
+    const res = await fetch(targetUrl, {
+        method: "GET",
+        cache: "no-store",
+        redirect: "manual",
+        signal: AbortSignal.timeout(8000),
+        headers: {
+            "User-Agent": "SubseaProbe/1.0 (+https://subsea.edge.local)",
+            Accept: "*/*",
+        },
+    });
+    const ttfb = performance.now() - start;
+
+    try {
+        await res.body?.cancel();
+    } catch {
+        // Empty responses can fail on stream cancel
+    }
+
+    return {
+        ms: round1(ttfb),
+        status: res.status,
+        headers: res.headers,
+    };
+}
+
+/*
+ * DOCU: Validates the target, runs 1 cold request and up to 5 warm requests, then computes stats
+ * @param {string} rawUrl - URL or hostname typed by the user
+ * @param {number} requestedSamples - Warm sample count, clamped from 1 to 5
+ * @param {RequestHeaders} reqHeaders - Incoming request headers for origin detection
+ * @returns {Promise<ProbeExecutionResult>} - Samples, stats, resolved IP, origin and edge headers
+ * @throws {Error} - Validation failure, restricted target or upstream failure
+ *
+ */
+export async function executeLiveProbe(
+    rawUrl: string,
+    requestedSamples = 3,
+    reqHeaders?: RequestHeaders
+): Promise<ProbeExecutionResult> {
+    const parsed = normalizeAndValidateUrl(rawUrl);
+    const resolvedIp = await assertPublicTarget(parsed);
+    const samplesCount = Math.max(1, Math.min(5, Math.floor(Number(requestedSamples) || 3)));
+
+    const cold = await singleHttpProbe(parsed.toString());
+    const samples: ProbeSampleResult[] = [
+        {
+            index: 0,
+            kind: "cold",
+            ms: cold.ms,
+            status: cold.status,
+        },
+    ];
+
+    let latestHeaders = cold.headers;
+    let latestStatus = cold.status;
+
+    for (let i = 1; i <= samplesCount; i++) {
+        const warm = await singleHttpProbe(parsed.toString());
+        samples.push({
+            index: i,
+            kind: "warm",
+            ms: warm.ms,
+            status: warm.status,
+        });
+        latestHeaders = warm.headers;
+        latestStatus = warm.status;
+    }
+
+    const warmTimings = samples
+        .filter((s) => s.kind === "warm")
+        .map((s) => s.ms)
+        .sort((a, b) => a - b);
+
+    const min = round1(warmTimings[0] ?? cold.ms);
+    const max = round1(warmTimings[warmTimings.length - 1] ?? cold.ms);
+    const avg = round1(
+        warmTimings.reduce((acc, v) => acc + v, 0) / Math.max(1, warmTimings.length)
+    );
+    const p50 = round1(percentile(warmTimings, 50));
+    const p95 = round1(percentile(warmTimings, 95));
+
+    return {
+        url: rawUrl.trim(),
+        normalizedUrl: parsed.toString(),
+        hostname: parsed.hostname,
+        resolvedIp,
+        probeOrigin: detectProbeOrigin(reqHeaders),
+        timestamp: new Date().toISOString(),
+        httpStatus: latestStatus,
+        coldMs: cold.ms,
+        samples,
+        stats: { min, avg, p50, p95, max },
+        headers: extractSafeHeaders(latestHeaders),
+    };
+}
