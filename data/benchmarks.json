@@ -1,8 +1,8 @@
 {
   "version": 3,
-  "origin": "HOST SERVER · NODE",
+  "origin": "GITHUB RUNNER · US",
   "budgetMs": 100,
-  "updatedAt": "2026-12-07T08:47:32.991Z",
+  "updatedAt": "2026-12-07T09:45:17.846Z",
   "targets": [
     {
       "id": "cf-anycast",
@@ -941,6 +941,192 @@
           "tcpMs": 209,
           "tlsMs": 206,
           "ttfbMs": 217.9,
+          "ok": true
+        }
+      }
+    },
+    {
+      "timestamp": "2026-12-07T09:45:17.846Z",
+      "probeOrigin": "GITHUB RUNNER · US",
+      "results": {
+        "cf-anycast": {
+          "id": "cf-anycast",
+          "p50": 28.5,
+          "p95": 30.7,
+          "avg": 23.5,
+          "min": 11.1,
+          "dnsMs": 18.3,
+          "tcpMs": 10.6,
+          "tlsMs": 14.2,
+          "ttfbMs": 28.5,
+          "ok": true
+        },
+        "vercel-edge": {
+          "id": "vercel-edge",
+          "p50": 133.7,
+          "p95": 144.9,
+          "avg": 115.6,
+          "min": 67.1,
+          "dnsMs": 22,
+          "tcpMs": 16.3,
+          "tlsMs": 36.8,
+          "ttfbMs": 133.7,
+          "ok": true
+        },
+        "netlify-edge": {
+          "id": "netlify-edge",
+          "p50": 150,
+          "p95": 195.2,
+          "avg": 163.2,
+          "min": 139.3,
+          "dnsMs": 89.3,
+          "tcpMs": 27.6,
+          "tlsMs": 27.4,
+          "ttfbMs": 150,
+          "ok": true
+        },
+        "firebase-edge": {
+          "id": "firebase-edge",
+          "p50": 249.6,
+          "p95": 316.8,
+          "avg": 248.9,
+          "min": 172.8,
+          "dnsMs": 27.5,
+          "tcpMs": 31.3,
+          "tlsMs": 28.2,
+          "ttfbMs": 249.6,
+          "ok": true
+        },
+        "supa-global": {
+          "id": "supa-global",
+          "p50": 121.8,
+          "p95": 141.8,
+          "avg": 109.6,
+          "min": 63.1,
+          "dnsMs": 12.7,
+          "tcpMs": 14.8,
+          "tlsMs": 20.8,
+          "ttfbMs": 121.8,
+          "ok": true
+        },
+        "aws-iad": {
+          "id": "aws-iad",
+          "p50": 36.8,
+          "p95": 114.7,
+          "avg": 65.3,
+          "min": 35.9,
+          "dnsMs": 25.8,
+          "tcpMs": 33.2,
+          "tlsMs": 35.2,
+          "ttfbMs": 36.8,
+          "ok": true
+        },
+        "aws-usw1": {
+          "id": "aws-usw1",
+          "p50": 40.2,
+          "p95": 148.9,
+          "avg": 80.3,
+          "min": 39.8,
+          "dnsMs": 31.4,
+          "tcpMs": 37.7,
+          "tlsMs": 39.2,
+          "ttfbMs": 40.2,
+          "ok": true
+        },
+        "aws-fra": {
+          "id": "aws-fra",
+          "p50": 124.3,
+          "p95": 364.8,
+          "avg": 213.3,
+          "min": 124.1,
+          "dnsMs": 52.7,
+          "tcpMs": 124.3,
+          "tlsMs": 126,
+          "ttfbMs": 124.3,
+          "ok": true
+        },
+        "aws-lhr": {
+          "id": "aws-lhr",
+          "p50": 111.3,
+          "p95": 339,
+          "avg": 193.5,
+          "min": 104.9,
+          "dnsMs": 38.8,
+          "tcpMs": 106.9,
+          "tlsMs": 104.3,
+          "ttfbMs": 111.3,
+          "ok": true
+        },
+        "aws-sin": {
+          "id": "aws-sin",
+          "p50": 209.2,
+          "p95": 574.6,
+          "avg": 341.3,
+          "min": 199.4,
+          "dnsMs": 34.9,
+          "tcpMs": 198.9,
+          "tlsMs": 216.7,
+          "ttfbMs": 209.2,
+          "ok": true
+        },
+        "aws-hkg": {
+          "id": "aws-hkg",
+          "p50": 181,
+          "p95": 543.5,
+          "avg": 315.1,
+          "min": 180.5,
+          "dnsMs": 60.1,
+          "tcpMs": 179.8,
+          "tlsMs": 181.4,
+          "ttfbMs": 181,
+          "ok": true
+        },
+        "aws-tyo": {
+          "id": "aws-tyo",
+          "p50": 138.7,
+          "p95": 427.2,
+          "avg": 245.5,
+          "min": 138.6,
+          "dnsMs": 21.8,
+          "tcpMs": 140.4,
+          "tlsMs": 139.1,
+          "ttfbMs": 138.7,
+          "ok": true
+        },
+        "aws-icn": {
+          "id": "aws-icn",
+          "p50": 167.3,
+          "p95": 492.1,
+          "avg": 287.3,
+          "min": 166.3,
+          "dnsMs": 88.4,
+          "tcpMs": 161.7,
+          "tlsMs": 164.3,
+          "ttfbMs": 167.3,
+          "ok": true
+        },
+        "aws-bom": {
+          "id": "aws-bom",
+          "p50": 246.4,
+          "p95": 711.6,
+          "avg": 412.9,
+          "min": 229.1,
+          "dnsMs": 45.6,
+          "tcpMs": 250.1,
+          "tlsMs": 248.7,
+          "ttfbMs": 246.4,
+          "ok": true
+        },
+        "aws-syd": {
+          "id": "aws-syd",
+          "p50": 176.3,
+          "p95": 538,
+          "avg": 310,
+          "min": 175.4,
+          "dnsMs": 38.8,
+          "tcpMs": 177,
+          "tlsMs": 176.8,
+          "ttfbMs": 176.3,
           "ok": true
         }
       }
