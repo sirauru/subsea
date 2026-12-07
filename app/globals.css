@@ -40,7 +40,7 @@ html {
 #probe,
 #telemetry,
 #leaderboard,
-#isp-cables,
+#global-probes,
 #methodology {
     scroll-margin-top: 84px;
 }
@@ -50,7 +50,7 @@ html {
     #probe,
     #telemetry,
     #leaderboard,
-    #isp-cables,
+    #global-probes,
     #methodology {
         scroll-margin-top: 76px;
     }

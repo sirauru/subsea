@@ -1,7 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Column, Heading, Row, SegmentedControl, Skeleton, Text } from "@once-ui-system/core";
+import {
+    Button,
+    Column,
+    Heading,
+    Row,
+    SegmentedControl,
+    Skeleton,
+    Text,
+} from "@once-ui-system/core";
 import {
     Area,
     AreaChart,
@@ -16,13 +24,15 @@ import type { BenchmarksDataset, TimeframeKey } from "@/types/telemetry";
 import { filterRunsByTimeframe, resolveSeriesColor } from "@/lib/telemetry";
 import { useAudioFeedback } from "./AudioFeedbackProvider";
 
-type SeriesScope = "core" | "providers" | "asia" | "all";
+type SeriesScope = "core" | "providers" | "apac" | "all";
 
 interface TelemetryLineChartProps {
     dataset: BenchmarksDataset | null;
     timeframe: TimeframeKey;
     onTimeframeChange: (tf: TimeframeKey) => void;
     loading?: boolean;
+    sweeping?: boolean;
+    onSweep?: () => void;
 }
 
 interface ChartDatum {
@@ -44,26 +54,17 @@ interface CustomTooltipProps {
 }
 
 const SCOPE_TARGET_IDS: Record<Exclude<SeriesScope, "all">, string[]> = {
-    core: ["cf-mnl", "vercel-sin1", "aws-sin", "gcp-tpe", "supa-tyo", "aws-usw1"],
+    core: ["cf-anycast", "vercel-edge", "aws-sin", "aws-tyo", "aws-iad", "aws-fra"],
     providers: [
-        "cf-mnl",
-        "vercel-sin1",
-        "netlify-sin",
-        "firebase-gcp-sin",
-        "do-sgp1",
-        "railway-render-sin",
+        "cf-anycast",
+        "vercel-edge",
+        "netlify-edge",
+        "firebase-edge",
+        "supa-global",
         "aws-sin",
+        "aws-iad",
     ],
-    asia: [
-        "cf-mnl",
-        "hk-hkg",
-        "gcp-tpe",
-        "id-cgk",
-        "kr-icn",
-        "supa-tyo",
-        "in-bom",
-        "au-syd",
-    ],
+    apac: ["aws-hkg", "aws-tyo", "aws-icn", "aws-sin", "aws-bom", "aws-syd"],
 };
 
 const TICK_STYLE = {
@@ -72,23 +73,48 @@ const TICK_STYLE = {
     fontFamily: "var(--font-code)",
 };
 
+interface EdgeAwareTickProps {
+    x?: number;
+    y?: number;
+    index?: number;
+    visibleTicksCount?: number;
+    payload?: { value: string };
+}
+
+/*
+ * DOCU: Draws an x axis label that starts at the left edge for the first tick and ends at the right edge for the last tick, so edge labels stay inside the chart
+ * @param {EdgeAwareTickProps} props - Tick position, index, visible tick count and label value from Recharts
+ * @returns {JSX.Element} - SVG text label
+ *
+ */
+function EdgeAwareTick({ x = 0, y = 0, index = 0, visibleTicksCount = 0, payload }: EdgeAwareTickProps) {
+    const anchor =
+        index === 0 ? "start" : index === visibleTicksCount - 1 ? "end" : "middle";
+
+    return (
+        <text x={x} y={y} dy={14} textAnchor={anchor} {...TICK_STYLE}>
+            {payload?.value}
+        </text>
+    );
+}
+
 function formatAxisLabel(iso: string, timeframe: TimeframeKey): string {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return iso;
 
     if (timeframe === "24H") {
         return date.toLocaleTimeString("en-US", {
-            hour: "2-digit",
+            hour: "numeric",
             minute: "2-digit",
-            hour12: false,
-            timeZone: "Asia/Manila",
+            hour12: true,
         });
     }
 
     return date.toLocaleDateString("en-US", {
         month: "short",
         day: "numeric",
-        timeZone: "Asia/Manila",
+        hour: "numeric",
+        hour12: true,
     });
 }
 
@@ -96,16 +122,13 @@ function formatFullTooltipTime(iso: string): string {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return iso;
 
-    return (
-        date.toLocaleString("en-US", {
-            month: "short",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: false,
-            timeZone: "Asia/Manila",
-        }) + " PHT"
-    );
+    return date.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+    });
 }
 
 function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
@@ -148,6 +171,8 @@ export function TelemetryLineChart({
     timeframe,
     onTimeframeChange,
     loading = false,
+    sweeping = false,
+    onSweep,
 }: TelemetryLineChartProps) {
     const { playCue } = useAudioFeedback();
     const [scope, setScope] = useState<SeriesScope>("core");
@@ -177,7 +202,7 @@ export function TelemetryLineChart({
             };
             for (const target of dataset.targets) {
                 const sample = run.results[target.id];
-                if (sample) {
+                if (sample && sample.ok) {
                     datum[target.id] = sample.p50;
                 }
             }
@@ -207,14 +232,14 @@ export function TelemetryLineChart({
             >
                 <Column gap="4">
                     <Text textVariant="label-default-xs" onBackground="brand-medium">
-                        Multi-Region Routing Telemetry
+                        Global Routing Telemetry
                     </Text>
                     <Heading as="h2" textVariant="display-strong-xs">
                         Regional Latency Time-Series
                     </Heading>
                     <Text textVariant="body-default-s" onBackground="neutral-weak">
-                        SUBSEA routing across PH edge, Singapore providers, Hong Kong, Jakarta,
-                        Seoul, Tokyo, Mumbai, Sydney, and US-West (PHT).
+                        Live HTTP p50 across Global Anycast providers, North America, Europe, and
+                        APAC ({dataset?.origin ?? "Host Server"}).
                     </Text>
                 </Column>
 
@@ -228,7 +253,7 @@ export function TelemetryLineChart({
                                 if (
                                     val === "core" ||
                                     val === "providers" ||
-                                    val === "asia" ||
+                                    val === "apac" ||
                                     val === "all"
                                 ) {
                                     setScope(val);
@@ -237,7 +262,7 @@ export function TelemetryLineChart({
                             buttons={[
                                 { value: "core", label: "Core 6" },
                                 { value: "providers", label: "Providers" },
-                                { value: "asia", label: "APAC" },
+                                { value: "apac", label: "APAC" },
                                 { value: "all", label: "All 15" },
                             ]}
                         />
@@ -260,6 +285,21 @@ export function TelemetryLineChart({
                             ]}
                         />
                     </div>
+
+                    {onSweep && (
+                        <Button
+                            size="s"
+                            variant="secondary"
+                            prefixIcon="refresh"
+                            loading={sweeping}
+                            disabled={sweeping || loading}
+                            label={sweeping ? "Sweeping..." : "Live Sweep"}
+                            onClick={() => {
+                                playCue("tap");
+                                onSweep();
+                            }}
+                        />
+                    )}
                 </div>
             </Row>
 
@@ -320,10 +360,10 @@ export function TelemetryLineChart({
                                 <XAxis
                                     dataKey="axisLabel"
                                     stroke="#52525b"
-                                    tick={TICK_STYLE}
+                                    tick={<EdgeAwareTick />}
                                     tickLine={false}
                                     axisLine={{ stroke: "rgba(255,255,255,0.08)" }}
-                                    minTickGap={28}
+                                    minTickGap={36}
                                 />
 
                                 <YAxis
@@ -344,7 +384,7 @@ export function TelemetryLineChart({
                                     stroke="rgba(245, 158, 11, 0.45)"
                                     strokeDasharray="4 4"
                                     label={{
-                                        value: `${budgetMs}ms SEA Budget`,
+                                        value: `${budgetMs}ms Budget`,
                                         position: "insideTopRight",
                                         fill: "#f59e0b",
                                         fontSize: 10,
@@ -361,6 +401,11 @@ export function TelemetryLineChart({
                                         stroke={target.hexColor}
                                         strokeWidth={1.75}
                                         fill={`url(#grad-${target.id})`}
+                                        dot={
+                                            chartData.length <= 4
+                                                ? { r: 3.5, strokeWidth: 0, fill: target.hexColor }
+                                                : false
+                                        }
                                         activeDot={{
                                             r: 4,
                                             strokeWidth: 0,

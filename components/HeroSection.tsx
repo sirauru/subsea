@@ -4,12 +4,13 @@ import { useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { Icon, Text } from "@once-ui-system/core";
 import type { LeaderboardRow } from "@/types/telemetry";
-import { getLatencyTone } from "@/lib/telemetry";
+import { computeKpiMetrics, getLatencyTone } from "@/lib/telemetry";
 import { useAudioFeedback } from "./AudioFeedbackProvider";
 
 interface HeroSectionProps {
     leaderboard: LeaderboardRow[];
     loading?: boolean;
+    serverOrigin?: string;
     onStartProbe: () => void;
 }
 
@@ -17,147 +18,73 @@ interface TopologyNode {
     id: string;
     label: string;
     code: string;
-    cable: string;
     x: number;
     y: number;
-    fallbackMs: number;
-    endpoint: string;
 }
 
 const TOPOLOGY_NODES: TopologyNode[] = [
-    {
-        id: "hk-hkg",
-        label: "Hong Kong",
-        code: "HKG",
-        cable: "AAG / EAC-C2C",
-        x: 245,
-        y: 52,
-        fallbackMs: 25.4,
-        endpoint: "https://s3.ap-east-1.amazonaws.com",
-    },
-    {
-        id: "gcp-tpe",
-        label: "Taiwan",
-        code: "TPE",
-        cable: "PLCN / Apricot",
-        x: 345,
-        y: 66,
-        fallbackMs: 42.6,
-        endpoint: "https://www.gstatic.com/generate_204",
-    },
-    {
-        id: "supa-tyo",
-        label: "Tokyo",
-        code: "TYO",
-        cable: "EAC-C2C / SJC",
-        x: 418,
-        y: 122,
-        fallbackMs: 58.0,
-        endpoint: "https://supabase.com",
-    },
-    {
-        id: "vercel-sin1",
-        label: "Singapore",
-        code: "SIN",
-        cable: "SJC Express",
-        x: 112,
-        y: 230,
-        fallbackMs: 28.4,
-        endpoint: "https://vercel.com",
-    },
-    {
-        id: "id-cgk",
-        label: "Jakarta",
-        code: "CGK",
-        cable: "SJC / SEA-ME-WE",
-        x: 222,
-        y: 266,
-        fallbackMs: 47.8,
-        endpoint: "https://s3.ap-southeast-3.amazonaws.com",
-    },
-    {
-        id: "in-bom",
-        label: "Mumbai",
-        code: "BOM",
-        cable: "SEA-ME-WE 5/6",
-        x: 52,
-        y: 132,
-        fallbackMs: 108.4,
-        endpoint: "https://s3.ap-south-1.amazonaws.com",
-    },
-    {
-        id: "au-syd",
-        label: "Sydney",
-        code: "SYD",
-        cable: "INDIGO / AJC",
-        x: 382,
-        y: 264,
-        fallbackMs: 124.5,
-        endpoint: "https://s3.ap-southeast-2.amazonaws.com",
-    },
-    {
-        id: "aws-usw1",
-        label: "US-West",
-        code: "SJC-US",
-        cable: "AAG Trans-Pacific",
-        x: 428,
-        y: 196,
-        fallbackMs: 178.0,
-        endpoint: "https://s3.us-west-1.amazonaws.com",
-    },
+    { id: "aws-lhr", label: "London", code: "LON", x: 105, y: 66 },
+    { id: "aws-fra", label: "Frankfurt", code: "FRA", x: 210, y: 48 },
+    { id: "aws-tyo", label: "Tokyo", code: "TYO", x: 378, y: 66 },
+    { id: "aws-hkg", label: "Hong Kong", code: "HKG", x: 422, y: 146 },
+    { id: "aws-syd", label: "Sydney", code: "SYD", x: 382, y: 256 },
+    { id: "aws-sin", label: "Singapore", code: "SIN", x: 256, y: 266 },
+    { id: "aws-iad", label: "US-East", code: "US-E", x: 120, y: 248 },
+    { id: "aws-usw1", label: "US-West", code: "US-W", x: 58, y: 156 },
 ];
 
-const MNL_HUB = { x: 256, y: 158 };
+const CENTER_HUB = { x: 244, y: 156 };
 
-export function HeroSection({ leaderboard, loading = false, onStartProbe }: HeroSectionProps) {
+export function HeroSection({
+    leaderboard,
+    loading = false,
+    serverOrigin = "HOST SERVER",
+    onStartProbe,
+}: HeroSectionProps) {
     const { playCue } = useAudioFeedback();
-    const [selectedNodeId, setSelectedNodeId] = useState<string>("vercel-sin1");
+    const [selectedNodeId, setSelectedNodeId] = useState<string>("aws-sin");
 
     const nodeMetrics = useMemo(() => {
         const byId = new Map(leaderboard.map((row) => [row.id, row]));
         return TOPOLOGY_NODES.map((node) => {
             const live = byId.get(node.id);
-            const ms = live?.p50 ?? node.fallbackMs;
+            const ms = live?.p50 ?? null;
             return {
                 ...node,
                 ms,
-                tone: getLatencyTone(ms),
+                tone: ms !== null ? getLatencyTone(ms) : ("warning" as const),
             };
         });
     }, [leaderboard]);
 
-    const cfManila = useMemo(() => leaderboard.find((row) => row.id === "cf-mnl"), [leaderboard]);
-    const awsSin = useMemo(() => leaderboard.find((row) => row.id === "aws-sin"), [leaderboard]);
-
     const activeNode = useMemo(
-        () => nodeMetrics.find((n) => n.id === selectedNodeId) ?? nodeMetrics[3],
+        () => nodeMetrics.find((n) => n.id === selectedNodeId) ?? nodeMetrics[5],
         [nodeMetrics, selectedNodeId]
     );
 
-    const edgeMs = cfManila ? cfManila.p50.toFixed(1) : "8.0";
-    const sinMs = awsSin ? awsSin.p50.toFixed(1) : "34.0";
+    const kpis = useMemo(() => computeKpiMetrics(leaderboard), [leaderboard]);
+    const hubBadge = serverOrigin.split("·")[0]?.trim() || "PROBE ORIGIN";
 
     return (
         <section
             id="hero"
-            aria-label="SUBSEA Telemetry Overview"
+            aria-label="SUBSEA Global Telemetry Overview"
             className="w-full pt-1 pb-5 md:pt-4 md:pb-8 lg:min-h-[calc(100svh-120px)] flex flex-col justify-center scroll-mt-24"
         >
             <div className="grid grid-cols-12 gap-x-2.5 gap-y-4 sm:gap-4 md:gap-x-6 md:gap-y-4 lg:gap-x-10 items-center w-full">
                 <div className="col-span-6 lg:col-span-7 flex flex-col gap-1.5 sm:gap-2.5 md:gap-3 min-w-0">
                     <h1 className="font-bold tracking-tight text-zinc-100 text-balance text-[16px] leading-[1.15] sm:text-2xl md:text-[clamp(1.65rem,3.1vw,3.2rem)] md:leading-[1.09] md:tracking-[-0.025em]">
-                        See Every Millisecond Across Philippine & Subsea Routes
+                        See Every Millisecond Across Global Cloud & Edge Routes
                     </h1>
 
                     <p className="text-[11px] leading-[1.4] sm:text-xs md:text-[15px] md:leading-[1.55] text-zinc-400 max-w-[56ch]">
                         <span className="md:hidden">
-                            Benchmark live TTFB from Manila across APAC & US-West with PH ISP
-                            peering and ₱/mo Cost vs Speed scores.
+                            Benchmark real DNS, TLS & HTTP TTFB from this server, your browser, and
+                            6 global cities.
                         </span>
                         <span className="hidden md:inline">
-                            Benchmark real HTTP latency and TTFB from Manila across 8 global hubs.
-                            Compare PLDT, Globe, and Converge peering alongside ₱/mo cost vs. speed
-                            scoring.
+                            Benchmark real HTTP latency, DNS, TCP/TLS, and TTFB from your own
+                            browser and distributed global probes—zero simulated metrics.
                         </span>
                     </p>
                 </div>
@@ -168,10 +95,10 @@ export function HeroSection({ leaderboard, loading = false, onStartProbe }: Hero
                             viewBox="0 0 480 310"
                             className="w-full h-auto block select-none"
                             role="img"
-                            aria-label="Interactive submarine cable routing map from Manila to APAC and US-West hubs"
+                            aria-label="Interactive global cloud region latency topology map"
                         >
                             <defs>
-                                <radialGradient id="mnl-glow" cx="50%" cy="50%" r="50%">
+                                <radialGradient id="hub-glow" cx="50%" cy="50%" r="50%">
                                     <stop offset="0%" stopColor="rgba(34,211,238,0.28)" />
                                     <stop offset="100%" stopColor="rgba(34,211,238,0)" />
                                 </radialGradient>
@@ -200,13 +127,13 @@ export function HeroSection({ leaderboard, loading = false, onStartProbe }: Hero
                                 />
                             ))}
 
-                            <circle cx={MNL_HUB.x} cy={MNL_HUB.y} r="44" fill="url(#mnl-glow)" />
+                            <circle cx={CENTER_HUB.x} cy={CENTER_HUB.y} r="44" fill="url(#hub-glow)" />
 
                             {nodeMetrics.map((node, idx) => {
                                 const isActive = node.id === activeNode.id;
-                                const midX = (MNL_HUB.x + node.x) / 2;
-                                const midY = (MNL_HUB.y + node.y) / 2 + (idx % 2 === 0 ? -18 : 18);
-                                const pathD = `M ${MNL_HUB.x} ${MNL_HUB.y} Q ${midX} ${midY} ${node.x} ${node.y}`;
+                                const midX = (CENTER_HUB.x + node.x) / 2;
+                                const midY = (CENTER_HUB.y + node.y) / 2 + (idx % 2 === 0 ? -18 : 18);
+                                const pathD = `M ${CENTER_HUB.x} ${CENTER_HUB.y} Q ${midX} ${midY} ${node.x} ${node.y}`;
                                 const strokeColor =
                                     node.tone === "success"
                                         ? "#10b981"
@@ -284,7 +211,9 @@ export function HeroSection({ leaderboard, loading = false, onStartProbe }: Hero
                                             fontWeight={isActive ? "600" : "400"}
                                             className="text-[14px] md:text-[10px]"
                                         >
-                                            {node.code} {Math.round(node.ms)}ms
+                                            {node.ms !== null
+                                                ? `${node.code} ${Math.round(node.ms)}ms`
+                                                : node.code}
                                         </text>
                                     </g>
                                 );
@@ -292,24 +221,24 @@ export function HeroSection({ leaderboard, loading = false, onStartProbe }: Hero
 
                             <g>
                                 <circle
-                                    cx={MNL_HUB.x}
-                                    cy={MNL_HUB.y}
+                                    cx={CENTER_HUB.x}
+                                    cy={CENTER_HUB.y}
                                     r="11"
                                     fill="#0d121b"
                                     stroke="#22d3ee"
                                     strokeWidth="2"
                                 />
-                                <circle cx={MNL_HUB.x} cy={MNL_HUB.y} r="4" fill="#22d3ee" />
+                                <circle cx={CENTER_HUB.x} cy={CENTER_HUB.y} r="4" fill="#22d3ee" />
                                 <text
-                                    x={MNL_HUB.x}
-                                    y={MNL_HUB.y + 23}
+                                    x={CENTER_HUB.x}
+                                    y={CENTER_HUB.y + 23}
                                     textAnchor="middle"
                                     fill="#67e8f9"
                                     fontFamily="var(--font-code)"
                                     fontWeight="600"
                                     className="text-[14px] md:text-[10.5px]"
                                 >
-                                    MANILA · {edgeMs}ms
+                                    {hubBadge}
                                 </text>
                             </g>
                         </svg>
@@ -342,28 +271,30 @@ export function HeroSection({ leaderboard, loading = false, onStartProbe }: Hero
                     <div className="grid grid-cols-3 gap-2.5 sm:gap-4 pt-3.5 border-t border-white/[0.08]">
                         <div className="flex flex-col gap-0.5 min-w-0">
                             <span className="text-base sm:text-xl lg:text-2xl font-semibold font-mono tabular-nums text-emerald-400">
-                                {loading ? "—" : `${edgeMs} ms`}
+                                {loading || !kpis.fastestNode
+                                    ? "—"
+                                    : `${kpis.fastestNode.p50.toFixed(1)} ms`}
                             </span>
                             <Text textVariant="body-default-xs" onBackground="neutral-weak">
-                                CF Manila · ₱0/mo
+                                {kpis.fastestNode ? `${kpis.fastestNode.shortName} · p50` : "Fastest Node"}
                             </Text>
                         </div>
 
                         <div className="flex flex-col gap-0.5 min-w-0">
                             <span className="text-base sm:text-xl lg:text-2xl font-semibold font-mono tabular-nums text-cyan-300">
-                                {loading ? "—" : `${sinMs} ms`}
+                                {loading || !kpis.apacAvg ? "—" : `${kpis.apacAvg.toFixed(1)} ms`}
                             </span>
                             <Text textVariant="body-default-xs" onBackground="neutral-weak">
-                                AWS SIN · ₱6,960/mo
+                                APAC · {kpis.westAvg ? `US/EU ${kpis.westAvg.toFixed(0)}ms` : "Regional Avg"}
                             </Text>
                         </div>
 
                         <div className="flex flex-col gap-0.5 min-w-0">
                             <span className="text-base sm:text-xl lg:text-2xl font-semibold font-mono tabular-nums text-zinc-100">
-                                {leaderboard.length || 15} Nodes
+                                {leaderboard.length || 15} Regions
                             </span>
                             <Text textVariant="body-default-xs" onBackground="neutral-weak">
-                                AAG · SJC · SEA-ME-WE
+                                Live Server + Browser
                             </Text>
                         </div>
                     </div>

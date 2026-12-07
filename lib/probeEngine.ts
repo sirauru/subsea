@@ -1,5 +1,6 @@
 import dns from "node:dns/promises";
 import net from "node:net";
+import tls from "node:tls";
 import { performance } from "node:perf_hooks";
 
 export interface ProbeSampleResult {
@@ -7,6 +8,13 @@ export interface ProbeSampleResult {
     kind: "cold" | "warm";
     ms: number;
     status: number;
+}
+
+export interface ProbePhaseTimings {
+    dnsMs: number;
+    tcpMs: number;
+    tlsMs: number;
+    ttfbMs: number;
 }
 
 export interface ProbeExecutionResult {
@@ -18,6 +26,7 @@ export interface ProbeExecutionResult {
     timestamp: string;
     httpStatus: number;
     coldMs: number;
+    phases: ProbePhaseTimings;
     samples: ProbeSampleResult[];
     stats: {
         min: number;
@@ -29,7 +38,33 @@ export interface ProbeExecutionResult {
     headers: Record<string, string>;
 }
 
-type RequestHeaders = Record<string, string | string[] | undefined>;
+export interface GlobalProbeNodeResult {
+    id: string;
+    country: string;
+    city: string;
+    continent: string;
+    network: string;
+    asn: number;
+    status: "finished" | "failed";
+    statusCode: number | null;
+    resolvedAddress: string | null;
+    dnsMs: number;
+    tcpMs: number;
+    tlsMs: number;
+    ttfbMs: number;
+    totalMs: number;
+    edgePop: string | null;
+}
+
+export interface GlobalProbeResult {
+    measurementId: string;
+    target: string;
+    normalizedUrl: string;
+    timestamp: string;
+    probes: GlobalProbeNodeResult[];
+}
+
+export type RequestHeaders = Record<string, string | string[] | undefined>;
 
 const ALLOWED_PORTS = new Set(["", "80", "443", "8080", "8443"]);
 
@@ -56,22 +91,42 @@ const SAFE_HEADER_ALLOWLIST = [
     "alt-svc",
 ] as const;
 
+const VALIDATION_MARKERS = [
+    "blocked",
+    "permitted",
+    "Invalid URL",
+    "valid URL",
+    "hostname",
+    "restricted",
+    "resolve",
+];
+
+/*
+ * DOCU: Tells if an error message comes from input validation, so routes can answer 400 instead of 502
+ * @param {string} message - Error message thrown by the probe engine
+ * @returns {boolean} - True for validation and blocked target errors
+ *
+ */
+export function isValidationError(message: string): boolean {
+    return VALIDATION_MARKERS.some((marker) => message.includes(marker));
+}
+
 /*
  * DOCU: Builds a probe origin label from the edge headers of the incoming request
  * @param {RequestHeaders} reqHeaders - Incoming request headers
- * @returns {string} - Origin label such as SIN1 · VERCEL EDGE
+ * @returns {string} - Origin label such as SIN1 · VERCEL
  *
  */
 export function detectProbeOrigin(reqHeaders?: RequestHeaders): string {
     const vercelId = reqHeaders?.["x-vercel-id"];
     if (typeof vercelId === "string" && vercelId.length > 0) {
         const pop = vercelId.split("::")[0]?.split("-")[0];
-        if (pop) return `${pop.toUpperCase()} · VERCEL EDGE`;
+        if (pop) return `${pop.toUpperCase()} · VERCEL`;
     }
 
     const flyRegion = reqHeaders?.["fly-region"];
     if (typeof flyRegion === "string" && flyRegion.length > 0) {
-        return `${flyRegion.toUpperCase()} · FLY EDGE`;
+        return `${flyRegion.toUpperCase()} · FLY.IO`;
     }
 
     const cfRay = reqHeaders?.["cf-ray"];
@@ -80,11 +135,20 @@ export function detectProbeOrigin(reqHeaders?: RequestHeaders): string {
         if (colo) return `${colo.toUpperCase()} · CLOUDFLARE`;
     }
 
-    if (process.env.CLOUD_REGION) {
-        return `${process.env.CLOUD_REGION.toUpperCase()} · EDGE NODE`;
+    const regionEnv =
+        process.env.CLOUD_REGION ||
+        process.env.VERCEL_REGION ||
+        process.env.FLY_REGION ||
+        process.env.AWS_REGION;
+    if (regionEnv) {
+        return `${regionEnv.toUpperCase()} · SERVER`;
     }
 
-    return "LOCAL / EDGE NODE";
+    if (process.env.K_SERVICE) {
+        return "CLOUD RUN · SERVER";
+    }
+
+    return "HOST SERVER · NODE";
 }
 
 function ipv4ToInt(ip: string): number | null {
@@ -233,20 +297,23 @@ export function normalizeAndValidateUrl(rawInput: string): URL {
 /*
  * DOCU: Resolves the hostname and rejects targets that point to a restricted network
  * @param {URL} parsedUrl - URL from normalizeAndValidateUrl
- * @returns {Promise<string>} - First resolved public IP address
+ * @returns {Promise<{ resolvedIp: string; dnsMs: number }>} - First resolved public IP address and the DNS lookup time
  * @throws {Error} - Restricted range, DNS timeout, DNS failure or no records
  *
  */
-export async function assertPublicTarget(parsedUrl: URL): Promise<string> {
+export async function assertPublicTarget(
+    parsedUrl: URL
+): Promise<{ resolvedIp: string; dnsMs: number }> {
     const hostname = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
 
     if (net.isIP(hostname) !== 0) {
         if (isBlockedIpAddress(hostname)) {
             throw new Error("Target IP resolves to a restricted network range.");
         }
-        return hostname;
+        return { resolvedIp: hostname, dnsMs: 0 };
     }
 
+    const dnsStart = performance.now();
     const lookupPromise = dns.lookup(hostname, { all: true, verbatim: true });
     const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error("DNS resolution timed out.")), 3000)
@@ -260,6 +327,8 @@ export async function assertPublicTarget(parsedUrl: URL): Promise<string> {
         throw new Error(msg.includes("timed out") ? msg : `Unable to resolve host ${hostname}.`);
     }
 
+    const dnsMs = round1(performance.now() - dnsStart);
+
     if (!records || records.length === 0) {
         throw new Error(`No DNS records found for ${hostname}.`);
     }
@@ -270,7 +339,79 @@ export async function assertPublicTarget(parsedUrl: URL): Promise<string> {
         }
     }
 
-    return records[0].address;
+    return { resolvedIp: records[0].address, dnsMs };
+}
+
+/*
+ * DOCU: Times a raw TCP connect and, for https targets, the TLS handshake on top of it
+ * @param {URL} parsedUrl - Validated URL
+ * @param {string} resolvedIp - Public IP address to connect to
+ * @returns {Promise<{ tcpMs: number; tlsMs: number }>} - Phase times in milliseconds, zero for a phase that failed or timed out
+ *
+ */
+function measureTcpAndTls(
+    parsedUrl: URL,
+    resolvedIp: string
+): Promise<{ tcpMs: number; tlsMs: number }> {
+    const port = Number(parsedUrl.port) || (parsedUrl.protocol === "https:" ? 443 : 80);
+    const isTls = parsedUrl.protocol === "https:";
+    const hostname = parsedUrl.hostname.replace(/^\[|\]$/g, "");
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (tcpMs: number, tlsMs: number) => {
+            if (settled) return;
+            settled = true;
+            resolve({ tcpMs: round1(tcpMs), tlsMs: round1(tlsMs) });
+        };
+
+        const tcpStart = performance.now();
+        const socket = net.createConnection({ host: resolvedIp, port });
+        socket.setTimeout(3500);
+
+        socket.once("error", () => {
+            socket.destroy();
+            finish(0, 0);
+        });
+
+        socket.once("timeout", () => {
+            socket.destroy();
+            finish(0, 0);
+        });
+
+        socket.once("connect", () => {
+            const tcpMs = performance.now() - tcpStart;
+            if (!isTls) {
+                socket.destroy();
+                finish(tcpMs, 0);
+                return;
+            }
+
+            const tlsStart = performance.now();
+            const tlsSocket = tls.connect({
+                socket,
+                servername: net.isIP(hostname) ? undefined : hostname,
+                ALPNProtocols: ["http/1.1"],
+            });
+            tlsSocket.setTimeout(3500);
+
+            tlsSocket.once("secureConnect", () => {
+                const tlsMs = performance.now() - tlsStart;
+                tlsSocket.destroy();
+                finish(tcpMs, tlsMs);
+            });
+
+            tlsSocket.once("error", () => {
+                tlsSocket.destroy();
+                finish(tcpMs, 0);
+            });
+
+            tlsSocket.once("timeout", () => {
+                tlsSocket.destroy();
+                finish(tcpMs, 0);
+            });
+        });
+    });
 }
 
 /*
@@ -327,7 +468,7 @@ async function singleHttpProbe(targetUrl: string): Promise<{
         redirect: "manual",
         signal: AbortSignal.timeout(8000),
         headers: {
-            "User-Agent": "SubseaProbe/1.0 (+https://subsea.edge.local)",
+            "User-Agent": "SubseaProbe/2.0",
             Accept: "*/*",
         },
     });
@@ -351,7 +492,7 @@ async function singleHttpProbe(targetUrl: string): Promise<{
  * @param {string} rawUrl - URL or hostname typed by the user
  * @param {number} requestedSamples - Warm sample count, clamped from 1 to 5
  * @param {RequestHeaders} reqHeaders - Incoming request headers for origin detection
- * @returns {Promise<ProbeExecutionResult>} - Samples, stats, resolved IP, origin and edge headers
+ * @returns {Promise<ProbeExecutionResult>} - Phase timings, samples, stats, resolved IP, origin and edge headers
  * @throws {Error} - Validation failure, restricted target or upstream failure
  *
  */
@@ -361,7 +502,8 @@ export async function executeLiveProbe(
     reqHeaders?: RequestHeaders
 ): Promise<ProbeExecutionResult> {
     const parsed = normalizeAndValidateUrl(rawUrl);
-    const resolvedIp = await assertPublicTarget(parsed);
+    const { resolvedIp, dnsMs } = await assertPublicTarget(parsed);
+    const { tcpMs, tlsMs } = await measureTcpAndTls(parsed, resolvedIp);
     const samplesCount = Math.max(1, Math.min(5, Math.floor(Number(requestedSamples) || 3)));
 
     const cold = await singleHttpProbe(parsed.toString());
@@ -411,8 +553,161 @@ export async function executeLiveProbe(
         timestamp: new Date().toISOString(),
         httpStatus: latestStatus,
         coldMs: cold.ms,
+        phases: { dnsMs, tcpMs, tlsMs, ttfbMs: p50 },
         samples,
         stats: { min, avg, p50, p95, max },
         headers: extractSafeHeaders(latestHeaders),
+    };
+}
+
+const DEFAULT_GLOBAL_COUNTRIES = ["US", "DE", "GB", "SG", "JP", "AU"];
+
+interface GlobalpingMeasurementRaw {
+    id: string;
+    status: string;
+    results?: Array<{
+        probe?: {
+            country?: string;
+            city?: string;
+            continent?: string;
+            network?: string;
+            asn?: number;
+        };
+        result?: {
+            status?: string;
+            resolvedAddress?: string;
+            statusCode?: number;
+            headers?: Record<string, string>;
+            timings?: {
+                total?: number;
+                dns?: number;
+                tcp?: number;
+                tls?: number;
+                firstByte?: number;
+            };
+        };
+    }>;
+}
+
+/*
+ * DOCU: Runs an HTTP measurement from several countries through the public Globalping API and returns one result per probe node
+ * @param {string} rawUrl - URL or hostname typed by the user
+ * @param {string[]} countries - Two letter country codes, up to 8, defaults to US, DE, GB, SG, JP and AU
+ * @returns {Promise<GlobalProbeResult>} - Measurement id, target and per node timings
+ * @throws {Error} - Validation failure, restricted target, Globalping error or a measurement that does not finish in time
+ *
+ */
+export async function executeGlobalpingProbe(
+    rawUrl: string,
+    countries: string[] = DEFAULT_GLOBAL_COUNTRIES
+): Promise<GlobalProbeResult> {
+    const parsed = normalizeAndValidateUrl(rawUrl);
+    await assertPublicTarget(parsed);
+
+    const sanitizedCountries = countries
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => /^[A-Z]{2}$/.test(c))
+        .slice(0, 8);
+    const targetCountries =
+        sanitizedCountries.length > 0 ? sanitizedCountries : DEFAULT_GLOBAL_COUNTRIES;
+
+    const requestPath = `${parsed.pathname || "/"}${parsed.search || ""}`;
+    const port = Number(parsed.port) || (parsed.protocol === "https:" ? 443 : 80);
+
+    const createRes = await fetch("https://api.globalping.io/v1/measurements", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "User-Agent": "SubseaTelemetry/2.0",
+        },
+        body: JSON.stringify({
+            type: "http",
+            target: parsed.hostname,
+            locations: targetCountries.map((country) => ({ country })),
+            measurementOptions: {
+                protocol: parsed.protocol === "https:" ? "HTTPS" : "HTTP",
+                port,
+                request: {
+                    method: "GET",
+                    path: requestPath,
+                    host: parsed.hostname,
+                },
+            },
+        }),
+        signal: AbortSignal.timeout(8000),
+    });
+
+    if (!createRes.ok) {
+        const errText = await createRes.text().catch(() => "");
+        throw new Error(
+            `Globalping returned HTTP ${createRes.status}${errText ? `: ${errText.slice(0, 120)}` : ""}`
+        );
+    }
+
+    const created = (await createRes.json()) as { id?: string };
+    if (!created.id) {
+        throw new Error("Globalping did not return a measurement ID.");
+    }
+
+    let latest: GlobalpingMeasurementRaw | null = null;
+    for (let attempt = 0; attempt < 10; attempt++) {
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 750 : 500));
+
+        const pollRes = await fetch(
+            `https://api.globalping.io/v1/measurements/${encodeURIComponent(created.id)}`,
+            {
+                headers: { Accept: "application/json" },
+                signal: AbortSignal.timeout(6000),
+            }
+        );
+        if (!pollRes.ok) continue;
+
+        const data = (await pollRes.json()) as GlobalpingMeasurementRaw;
+        latest = data;
+        if (data.status === "finished") break;
+    }
+
+    if (!latest || !Array.isArray(latest.results)) {
+        throw new Error("Globalping measurement timed out before returning node results.");
+    }
+
+    const probes: GlobalProbeNodeResult[] = latest.results.map((entry, idx) => {
+        const probe = entry.probe ?? {};
+        const res = entry.result ?? {};
+        const timings = res.timings ?? {};
+        const hdrs = res.headers ?? {};
+        const cfRay = typeof hdrs["cf-ray"] === "string" ? hdrs["cf-ray"] : null;
+        const vercelId = typeof hdrs["x-vercel-id"] === "string" ? hdrs["x-vercel-id"] : null;
+        const popHeader =
+            cfRay?.split("-").pop() ??
+            vercelId?.split("::")[0]?.split("-")[0]?.toUpperCase() ??
+            null;
+
+        return {
+            id: `${probe.country ?? "XX"}-${idx}`,
+            country: probe.country ?? "XX",
+            city: probe.city ?? "Unknown",
+            continent: probe.continent ?? "",
+            network: probe.network ?? "Unknown ISP",
+            asn: probe.asn ?? 0,
+            status: res.status === "finished" && (timings.total ?? 0) > 0 ? "finished" : "failed",
+            statusCode: typeof res.statusCode === "number" ? res.statusCode : null,
+            resolvedAddress: res.resolvedAddress ?? null,
+            dnsMs: round1(timings.dns ?? 0),
+            tcpMs: round1(timings.tcp ?? 0),
+            tlsMs: round1(timings.tls ?? 0),
+            ttfbMs: round1(timings.firstByte ?? 0),
+            totalMs: round1(timings.total ?? 0),
+            edgePop: popHeader,
+        };
+    });
+
+    return {
+        measurementId: latest.id,
+        target: parsed.hostname,
+        normalizedUrl: parsed.toString(),
+        timestamp: new Date().toISOString(),
+        probes,
     };
 }

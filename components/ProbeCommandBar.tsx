@@ -14,12 +14,13 @@ import {
     Text,
 } from "@once-ui-system/core";
 import { AnimatePresence, motion } from "motion/react";
-import type { ProbeResponse, RecentUserProbe } from "@/types/telemetry";
+import type { BrowserProbeResult, ProbeResponse, RecentUserProbe } from "@/types/telemetry";
+import { runBrowserProbe } from "@/lib/browserProbe";
 import { getLatencyStatusLabel, getLatencyTone } from "@/lib/telemetry";
 import { useAudioFeedback } from "./AudioFeedbackProvider";
 import { LatencyBudgetGauge } from "./LatencyBudgetGauge";
 
-const RECENT_STORAGE_KEY = "manila-edge-recent-probes";
+const RECENT_STORAGE_KEY = "subsea-edge-recent-probes";
 
 const QUICK_TARGETS = [
     { label: "cloudflare.com", url: "https://cloudflare.com" },
@@ -190,7 +191,7 @@ function EdgeHeaderPill({
 interface ProbeCommandBarProps {
     externalTrigger?: { url: string; nonce: number } | null;
     onOriginDetected?: (origin: string) => void;
-    onProbeResult?: (probe: ProbeResponse) => void;
+    onProbeResult?: (probe: ProbeResponse, browserProbe: BrowserProbeResult | null) => void;
 }
 
 export function ProbeCommandBar({
@@ -209,6 +210,7 @@ export function ProbeCommandBar({
     const [revealedSamples, setRevealedSamples] = useState(0);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [result, setResult] = useState<ProbeResponse | null>(null);
+    const [browserResult, setBrowserResult] = useState<BrowserProbeResult | null>(null);
     const [recentProbes, setRecentProbes] = useState<RecentUserProbe[]>([]);
 
     const stepTimerRef = useRef<number[]>([]);
@@ -418,6 +420,7 @@ export function ProbeCommandBar({
             setProgressPct(TRACE_STEPS[0].pct);
             setElapsedMs(0);
             setLiveProbeData(null);
+            setBrowserResult(null);
             setRevealedSamples(0);
             playCue("loading");
 
@@ -459,16 +462,21 @@ export function ProbeCommandBar({
             }
 
             try {
-                const response = await fetch("/api/probe", {
+                const serverPromise = fetch("/api/probe", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ url: trimmed, samples: countNum }),
+                }).then(async (response) => {
+                    const data = (await response.json()) as ProbeResponse & { error?: string };
+                    if (!response.ok) {
+                        throw new Error(data.error || `Probe failed with HTTP ${response.status}`);
+                    }
+                    return data;
                 });
 
-                const payload = (await response.json()) as ProbeResponse & { error?: string };
-                if (!response.ok) {
-                    throw new Error(payload.error || `Probe failed with HTTP ${response.status}`);
-                }
+                const browserPromise = runBrowserProbe(trimmed, countNum);
+
+                const [payload, browserRes] = await Promise.all([serverPromise, browserPromise]);
 
                 if (probeRunIdRef.current !== runId) return;
                 setLiveProbeData(payload);
@@ -488,7 +496,8 @@ export function ProbeCommandBar({
 
                 shouldScrollResultRef.current = true;
                 setResult(payload);
-                onProbeResult?.(payload);
+                setBrowserResult(browserRes);
+                onProbeResult?.(payload, browserRes);
                 setUrlInput(payload.normalizedUrl);
                 saveRecentProbe(payload);
                 if (payload.probeOrigin && onOriginDetected) {
@@ -604,8 +613,8 @@ export function ProbeCommandBar({
                         </Heading>
                     </Row>
                     <Text textVariant="body-default-s" onBackground="neutral-weak">
-                        Execute a live server-side HTTP TTFB probe with 1 cold handshake and up to
-                        5 warm samples.
+                        Measure real DNS, TCP/TLS, and HTTP TTFB from the probe server alongside
+                        live round-trip timing from your own browser.
                     </Text>
                 </Column>
 
@@ -1050,8 +1059,10 @@ export function ProbeCommandBar({
                                 className="tabular-mono"
                                 onBackground="neutral-weak"
                             >
-                                Cold handshake: {result.coldMs.toFixed(1)} ms · Origin:{" "}
-                                {result.probeOrigin}
+                                DNS {result.phases.dnsMs.toFixed(1)}ms · TCP{" "}
+                                {result.phases.tcpMs.toFixed(1)}ms · TLS{" "}
+                                {result.phases.tlsMs.toFixed(1)}ms · Cold {result.coldMs.toFixed(1)}
+                                ms · Origin: {result.probeOrigin}
                             </Text>
                         </Row>
 
@@ -1102,6 +1113,93 @@ export function ProbeCommandBar({
                                     </Column>
                                 </motion.div>
                             ))}
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 w-full">
+                            <Column
+                                fillWidth
+                                background="neutral-alpha-weak"
+                                border
+                                radius="m"
+                                padding="16"
+                                gap="4"
+                            >
+                                <Row fillWidth horizontal="between" vertical="center" gap="8">
+                                    <Text textVariant="label-default-xs" onBackground="neutral-weak">
+                                        Measured from {result.probeOrigin}
+                                    </Text>
+                                    <Tag size="s" tone="neutral" label="Server Origin" />
+                                </Row>
+                                <Row vertical="end" gap="8" style={{ alignItems: "baseline" }}>
+                                    <Text
+                                        textVariant="heading-strong-m"
+                                        className="tabular-mono"
+                                        onBackground="neutral-strong"
+                                    >
+                                        {result.stats.p50.toFixed(1)} ms
+                                    </Text>
+                                    <Text
+                                        textVariant="code-default-xs"
+                                        className="tabular-mono"
+                                        onBackground="neutral-weak"
+                                    >
+                                        DNS {result.phases.dnsMs.toFixed(1)} · TCP{" "}
+                                        {result.phases.tcpMs.toFixed(1)} · TLS{" "}
+                                        {result.phases.tlsMs.toFixed(1)} ms
+                                    </Text>
+                                </Row>
+                            </Column>
+
+                            <Column
+                                fillWidth
+                                background="neutral-alpha-weak"
+                                border="brand-alpha-medium"
+                                radius="m"
+                                padding="16"
+                                gap="4"
+                            >
+                                <Row fillWidth horizontal="between" vertical="center" gap="8">
+                                    <Text textVariant="label-default-xs" onBackground="brand-strong">
+                                        Measured from Your Browser (Your Device / ISP)
+                                    </Text>
+                                    <Tag size="s" tone="brand" label="Browser Timing" />
+                                </Row>
+                                {browserResult?.ok ? (
+                                    <Row
+                                        vertical="end"
+                                        gap="8"
+                                        style={{ alignItems: "baseline" }}
+                                        wrap
+                                    >
+                                        <Text
+                                            textVariant="heading-strong-m"
+                                            className="tabular-mono"
+                                            onBackground={toneText(
+                                                getLatencyTone(browserResult.stats.p50)
+                                            )}
+                                        >
+                                            {browserResult.stats.p50.toFixed(1)} ms
+                                        </Text>
+                                        <Text
+                                            textVariant="code-default-xs"
+                                            className="tabular-mono"
+                                            onBackground="neutral-weak"
+                                        >
+                                            Cold {browserResult.coldMs.toFixed(1)} ms ·{" "}
+                                            {browserResult.stats.p50 - result.stats.p50 >= 0
+                                                ? "+"
+                                                : ""}
+                                            {(browserResult.stats.p50 - result.stats.p50).toFixed(1)}{" "}
+                                            ms vs server
+                                        </Text>
+                                    </Row>
+                                ) : (
+                                    <Text textVariant="body-default-xs" onBackground="warning-strong">
+                                        {browserResult?.error ??
+                                            "Direct browser timing blocked by target network policy."}
+                                    </Text>
+                                )}
+                            </Column>
                         </div>
 
                         <motion.div

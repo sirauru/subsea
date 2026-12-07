@@ -4,10 +4,10 @@ import type { ReactNode } from "react";
 import {
     DataThemeProvider,
     IconProvider,
-    LayoutProvider,
     ThemeProvider,
     ToastProvider,
 } from "@once-ui-system/core";
+import { LayoutProvider } from "@once-ui-system/core/next";
 import {
     Activity,
     Gauge,

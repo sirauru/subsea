@@ -1,11 +1,18 @@
 export type TimeframeKey = "24H" | "7D" | "30D";
-export type LeaderboardFilterKey = "all" | "fast" | "sea" | "global";
+export type LeaderboardFilterKey = "all" | "fast" | "apac" | "west";
 
 export interface ProbeSample {
     index: number;
     kind: "cold" | "warm";
     ms: number;
     status: number;
+}
+
+export interface ProbePhaseTimings {
+    dnsMs: number;
+    tcpMs: number;
+    tlsMs: number;
+    ttfbMs: number;
 }
 
 export interface ProbeResponse {
@@ -17,6 +24,7 @@ export interface ProbeResponse {
     timestamp: string;
     httpStatus: number;
     coldMs: number;
+    phases: ProbePhaseTimings;
     samples: ProbeSample[];
     stats: {
         min: number;
@@ -28,6 +36,57 @@ export interface ProbeResponse {
     headers: Record<string, string>;
 }
 
+export interface BrowserProbeSample {
+    index: number;
+    kind: "cold" | "warm";
+    ms: number;
+    resourceEntryDurationMs: number | null;
+}
+
+export interface BrowserProbeResult {
+    url: string;
+    testedAt: string;
+    ok: boolean;
+    error?: string;
+    coldMs: number;
+    samples: BrowserProbeSample[];
+    stats: {
+        min: number;
+        avg: number;
+        p50: number;
+        p95: number;
+        max: number;
+    };
+    ttfbMs: number | null;
+    sourceLabel: string;
+}
+
+export interface GlobalProbeNodeResult {
+    id: string;
+    country: string;
+    city: string;
+    continent: string;
+    network: string;
+    asn: number;
+    status: "finished" | "failed";
+    statusCode: number | null;
+    resolvedAddress: string | null;
+    dnsMs: number;
+    tcpMs: number;
+    tlsMs: number;
+    ttfbMs: number;
+    totalMs: number;
+    edgePop: string | null;
+}
+
+export interface GlobalProbeResponse {
+    measurementId: string;
+    target: string;
+    normalizedUrl: string;
+    timestamp: string;
+    probes: GlobalProbeNodeResult[];
+}
+
 export interface BenchmarkTargetMeta {
     id: string;
     name: string;
@@ -35,15 +94,11 @@ export interface BenchmarkTargetMeta {
     provider: string;
     region: string;
     regionCode: string;
-    regionGroup: "sea" | "global";
+    regionGroup: "apac" | "west" | "anycast";
     endpoint: string;
     routePath: string;
-    subseaCable: string;
-    monthlyCostUsd: number;
-    costTierLabel: string;
+    networkType: string;
     color: string;
-    dnsBaselineMs: number;
-    tlsBaselineMs: number;
 }
 
 export interface BenchmarkRunSample {
@@ -53,6 +108,7 @@ export interface BenchmarkRunSample {
     avg: number;
     min: number;
     dnsMs: number;
+    tcpMs: number;
     tlsMs: number;
     ttfbMs: number;
     ok: boolean;
@@ -80,19 +136,17 @@ export interface LeaderboardRow {
     provider: string;
     region: string;
     regionCode: string;
-    regionGroup: "sea" | "global";
+    regionGroup: "apac" | "west" | "anycast";
     endpoint: string;
     routePath: string;
-    subseaCable: string;
-    monthlyCostUsd: number;
-    costTierLabel: string;
-    costSpeedScore: number;
+    networkType: string;
     color: string;
     p50: number;
     p95: number;
     avg: number;
     min: number;
     dnsMs: number;
+    tcpMs: number;
     tlsMs: number;
     ttfbMs: number;
     uptimePct: number;
@@ -109,7 +163,3 @@ export interface RecentUserProbe {
     samplesCount: number;
     testedAt: string;
 }
-
-export type IspCarrierId = "pldt" | "globe" | "converge" | "dito";
-export type PhCityId = "manila" | "cebu" | "davao";
-export type SubseaCableFaultId = "nominal" | "aag" | "sjc" | "seamewe";

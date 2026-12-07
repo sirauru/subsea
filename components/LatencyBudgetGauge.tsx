@@ -64,12 +64,12 @@ export function LatencyBudgetGauge({
       >
         <Column gap="2">
           <Text textVariant="label-strong-s" onBackground="neutral-strong">
-            SEA Latency Budget Meter ({budgetMs}ms Target)
+            Edge Latency Budget Meter ({budgetMs}ms Target)
           </Text>
           <Text textVariant="body-default-xs" onBackground="neutral-weak">
             {hostname
-              ? `Comparing ${hostname} p50 TTFB against Southeast Asian edge budget`
-              : "Comparing tested p50 TTFB against Southeast Asian edge budget"}
+              ? `Comparing ${hostname} server p50 TTFB against ${budgetMs}ms edge budget`
+              : `Comparing tested server p50 TTFB against ${budgetMs}ms edge budget`}
           </Text>
         </Column>
         <Row gap="8" vertical="center">
@@ -115,7 +115,7 @@ export function LatencyBudgetGauge({
           className="tabular-mono"
           onBackground="neutral-weak"
         >
-          {utilizationPct}% of {budgetMs}ms SEA threshold
+          {utilizationPct}% of {budgetMs}ms target
         </Text>
       </Row>
     </Column>

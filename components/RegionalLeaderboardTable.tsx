@@ -16,11 +16,7 @@ import {
 } from "@once-ui-system/core";
 import { Sparkline } from "@once-ui-system/core/data";
 import type { LeaderboardFilterKey, LeaderboardRow } from "@/types/telemetry";
-import {
-    formatMonthlyCostPhpUsd,
-    getLatencyTone,
-    resolveSeriesColor,
-} from "@/lib/telemetry";
+import { getLatencyTone, resolveSeriesColor } from "@/lib/telemetry";
 import { useAudioFeedback } from "./AudioFeedbackProvider";
 
 interface RegionalLeaderboardTableProps {
@@ -29,7 +25,7 @@ interface RegionalLeaderboardTableProps {
     onProbeEndpoint: (url: string) => void;
 }
 
-type SortKey = "name" | "p50" | "p95" | "costSpeedScore" | "uptimePct";
+type SortKey = "name" | "p50" | "p95" | "uptimePct";
 
 interface SortState {
     key: SortKey;
@@ -58,12 +54,12 @@ export function RegionalLeaderboardTable({
     const filteredRows = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
         return rows.filter((row) => {
-            if (filter === "fast" && row.p50 >= 50) return false;
-            if (filter === "sea" && row.regionGroup !== "sea") return false;
-            if (filter === "global" && row.regionGroup !== "global") return false;
+            if (filter === "fast" && (row.p50 <= 0 || row.p50 >= 50)) return false;
+            if (filter === "apac" && row.regionGroup !== "apac") return false;
+            if (filter === "west" && row.regionGroup !== "west") return false;
             if (q) {
                 const hay =
-                    `${row.name} ${row.provider} ${row.region} ${row.regionCode} ${row.subseaCable}`.toLowerCase();
+                    `${row.name} ${row.provider} ${row.region} ${row.regionCode} ${row.networkType}`.toLowerCase();
                 if (!hay.includes(q)) return false;
             }
             return true;
@@ -79,7 +75,6 @@ export function RegionalLeaderboardTable({
             if (sort.key === "name") cmp = a.name.localeCompare(b.name);
             else if (sort.key === "p50") cmp = a.p50 - b.p50;
             else if (sort.key === "p95") cmp = a.p95 - b.p95;
-            else if (sort.key === "costSpeedScore") cmp = a.costSpeedScore - b.costSpeedScore;
             else if (sort.key === "uptimePct") cmp = a.uptimePct - b.uptimePct;
             return sort.direction === "asc" ? cmp : -cmp;
         });
@@ -169,11 +164,12 @@ export function RegionalLeaderboardTable({
      *
      */
     const renderRouteTraceBreakdown = (row: LeaderboardRow, compactMobile = false) => {
-        const totalTraceMs = Math.max(1, row.dnsMs + row.tlsMs + row.ttfbMs);
+        const handshakeMs = Math.max(0.1, row.tcpMs + row.tlsMs);
+        const totalTraceMs = Math.max(1, row.dnsMs + handshakeMs + row.ttfbMs);
 
         const bars = [
             { title: `01. DNS Lookup: ${row.dnsMs.toFixed(1)}ms`, ms: row.dnsMs, min: 8, color: "#38bdf8" },
-            { title: `02. TCP / TLS Handshake: ${row.tlsMs.toFixed(1)}ms`, ms: row.tlsMs, min: 10, color: "#10b981" },
+            { title: `02. TCP + TLS Handshake: ${handshakeMs.toFixed(1)}ms`, ms: handshakeMs, min: 10, color: "#10b981" },
             { title: `03. Edge TTFB Wait: ${row.ttfbMs.toFixed(1)}ms`, ms: row.ttfbMs, min: 10, color: "#6366f1" },
         ];
 
@@ -200,8 +196,7 @@ export function RegionalLeaderboardTable({
                             className="tabular-mono break-words"
                             onBackground="neutral-weak"
                         >
-                            {row.routePath} · Cable: {row.subseaCable} · Est.{" "}
-                            {formatMonthlyCostPhpUsd(row.monthlyCostUsd)} ({row.costTierLabel})
+                            {row.routePath} · {row.networkType}
                         </Text>
                     </Column>
 
@@ -275,13 +270,15 @@ export function RegionalLeaderboardTable({
                                 className="tabular-mono"
                                 onBackground="brand-strong"
                             >
-                                {row.tlsMs.toFixed(1)} ms
+                                {row.tcpMs > 0
+                                    ? `${row.tcpMs.toFixed(1)} / ${row.tlsMs.toFixed(1)} ms`
+                                    : `${row.tlsMs.toFixed(1)} ms`}
                             </Text>
                         </Column>
 
                         <Column background="surface" border radius="m" padding="12" gap="2">
                             <Text textVariant="label-default-xs" onBackground="neutral-weak">
-                                03. Edge TTFB Wait
+                                03. Warm HTTP TTFB
                             </Text>
                             <Text
                                 textVariant="code-strong-m"
@@ -321,10 +318,10 @@ export function RegionalLeaderboardTable({
             >
                 <Column gap="4">
                     <Text textVariant="label-default-xs" onBackground="brand-medium">
-                        Regional Leaderboard
+                        Global Edge Benchmarks
                     </Text>
                     <Heading as="h2" textVariant="display-strong-xs">
-                        Cloud Edge & Subsea Route Benchmarks
+                        Cloud Edge & Regional Benchmarks
                     </Heading>
                 </Column>
 
@@ -350,8 +347,8 @@ export function RegionalLeaderboardTable({
                                 if (
                                     val === "all" ||
                                     val === "fast" ||
-                                    val === "sea" ||
-                                    val === "global"
+                                    val === "apac" ||
+                                    val === "west"
                                 ) {
                                     setFilter(val);
                                 }
@@ -359,8 +356,8 @@ export function RegionalLeaderboardTable({
                             buttons={[
                                 { value: "all", label: "All" },
                                 { value: "fast", label: "<50ms" },
-                                { value: "sea", label: "SEA" },
-                                { value: "global", label: "Global" },
+                                { value: "apac", label: "APAC" },
+                                { value: "west", label: "US / EU" },
                             ]}
                         />
                     </div>
@@ -436,8 +433,7 @@ export function RegionalLeaderboardTable({
                                         <div className="flex items-center justify-between gap-2 w-full">
                                             <div className="flex items-center gap-2.5 text-[11px] font-mono tabular-nums text-zinc-400">
                                                 <span>p95 {row.p95.toFixed(1)}ms</span>
-                                                <span>{formatMonthlyCostPhpUsd(row.monthlyCostUsd)}</span>
-                                                <span>Score {row.costSpeedScore}</span>
+                                                <span>{row.region}</span>
                                             </div>
                                             <span className="text-[11px] font-mono tabular-nums text-zinc-300">
                                                 {row.uptimePct.toFixed(2)}%
@@ -465,18 +461,12 @@ export function RegionalLeaderboardTable({
                 >
                     <thead>
                         <tr>
-                            {renderSortableTh("name", "Edge Target", "left", "", "24%")}
+                            {renderSortableTh("name", "Edge Target", "left", "", "28%")}
                             {renderSortableTh("p50", "p50 RTT", "right")}
                             {renderSortableTh("p95", "p95 Tail", "right")}
-                            {renderSortableTh(
-                                "costSpeedScore",
-                                "Cost / Score",
-                                "right",
-                                "hidden md:table-cell"
-                            )}
                             <th
                                 scope="col"
-                                className="px-2 lg:px-3 py-2 border-b border-[var(--neutral-border-medium)] bg-[var(--surface-background)] whitespace-nowrap select-none text-center hidden lg:table-cell"
+                                className="px-2 lg:px-3 py-2 border-b border-[var(--neutral-border-medium)] bg-[var(--surface-background)] whitespace-nowrap select-none text-center"
                             >
                                 <Row gap="8" vertical="center" horizontal="center">
                                     <Text textVariant="label-strong-s" onBackground="neutral-medium">
@@ -502,13 +492,7 @@ export function RegionalLeaderboardTable({
                         {loading ? (
                             Array.from({ length: 5 }, (_, rowNumber) => (
                                 <tr key={`skeleton-${rowNumber}`} aria-hidden="true">
-                                    {[0, 1, 2, 3, 4, 5, 6].map((colIdx) => {
-                                        const responsiveCls =
-                                            colIdx === 4
-                                                ? "hidden lg:table-cell"
-                                                : colIdx === 3
-                                                  ? "hidden md:table-cell"
-                                                  : "";
+                                    {[0, 1, 2, 3, 4, 5].map((colIdx) => {
                                         return (
                                             <td
                                                 key={colIdx}
@@ -516,7 +500,7 @@ export function RegionalLeaderboardTable({
                                                     rowNumber < 4
                                                         ? "border-b border-[var(--neutral-border-weak)]"
                                                         : ""
-                                                } ${responsiveCls}`}
+                                                }`}
                                             >
                                                 <Skeleton
                                                     shape="line"
@@ -536,7 +520,7 @@ export function RegionalLeaderboardTable({
                             ))
                         ) : sortedRows.length === 0 ? (
                             <tr>
-                                <td colSpan={7} className="p-0">
+                                <td colSpan={6} className="p-0">
                                     <Column center padding="32" gap="12">
                                         <Text textVariant="heading-strong-s">
                                             No matching endpoints
@@ -622,28 +606,7 @@ export function RegionalLeaderboardTable({
                                             </td>
 
                                             <td
-                                                className={`px-2 lg:px-3 py-2 align-middle whitespace-nowrap text-right hidden md:table-cell ${rowBorderClass}`}
-                                            >
-                                                <Column gap="2" horizontal="end">
-                                                    <Text
-                                                        textVariant="code-default-s"
-                                                        className="tabular-mono"
-                                                        onBackground="neutral-strong"
-                                                    >
-                                                        {formatMonthlyCostPhpUsd(row.monthlyCostUsd)}
-                                                    </Text>
-                                                    <Text
-                                                        textVariant="code-default-xs"
-                                                        className="tabular-mono"
-                                                        onBackground="brand-medium"
-                                                    >
-                                                        {row.costSpeedScore}/99 score
-                                                    </Text>
-                                                </Column>
-                                            </td>
-
-                                            <td
-                                                className={`px-2 lg:px-3 py-2 align-middle whitespace-nowrap text-center hidden lg:table-cell ${rowBorderClass}`}
+                                                className={`px-2 lg:px-3 py-2 align-middle whitespace-nowrap text-center ${rowBorderClass}`}
                                             >
                                                 <Row center>
                                                     <Sparkline
@@ -694,7 +657,7 @@ export function RegionalLeaderboardTable({
                                         {isExpanded && (
                                             <tr className="bg-[var(--neutral-alpha-weak)]">
                                                 <td
-                                                    colSpan={7}
+                                                    colSpan={6}
                                                     className={`p-0 align-top whitespace-normal ${
                                                         !isLastRow
                                                             ? "border-b border-[var(--neutral-border-weak)]"

@@ -6,8 +6,6 @@ import type {
     TimeframeKey,
 } from "@/types/telemetry";
 
-export const USD_TO_PHP = 58;
-
 export const SERIES_COLOR_HEX: Record<string, string> = {
     cyan: "#06b6d4",
     emerald: "#10b981",
@@ -44,25 +42,6 @@ export function resolveSeriesColor(color: string): string {
 
 export function round1(value: number): number {
     return Math.round(value * 10) / 10;
-}
-
-/*
- * DOCU: Scores a target from 1 to 99 using p50 latency (65%) and monthly cost efficiency (35%)
- * @param {number} p50Ms - Median latency in milliseconds
- * @param {number} monthlyCostUsd - Monthly cost in USD
- * @returns {number} - Cost vs speed score
- *
- */
-export function computeCostSpeedScore(p50Ms: number, monthlyCostUsd: number): number {
-    const safeMs = Math.max(1, p50Ms);
-    const speedScore = 100 * Math.exp(-safeMs / 78);
-    const costScore = 100 / (1 + Math.max(0, monthlyCostUsd) / 36);
-    return Math.max(1, Math.min(99, Math.round(speedScore * 0.65 + costScore * 0.35)));
-}
-
-export function formatMonthlyCostPhpUsd(monthlyCostUsd: number): string {
-    const php = Math.round(monthlyCostUsd * USD_TO_PHP).toLocaleString("en-US");
-    return `₱${php}/mo ($${monthlyCostUsd})`;
 }
 
 /*
@@ -117,6 +96,7 @@ export function filterRunsByTimeframe(
                     avg: avgOf((s) => s.avg),
                     min: avgOf((s) => s.min),
                     dnsMs: avgOf((s) => s.dnsMs),
+                    tcpMs: avgOf((s) => s.tcpMs ?? 0),
                     tlsMs: avgOf((s) => s.tlsMs),
                     ttfbMs: avgOf((s) => s.ttfbMs),
                     ok: samples.every((s) => s.ok),
@@ -159,13 +139,14 @@ export function buildLeaderboardRows(
             const p95 = latest?.p95 ?? 0;
             const avg = latest?.avg ?? 0;
             const min = latest?.min ?? 0;
-            const dnsMs = latest?.dnsMs ?? target.dnsBaselineMs;
-            const tlsMs = latest?.tlsMs ?? target.tlsBaselineMs;
-            const ttfbMs = latest?.ttfbMs ?? round1(Math.max(1, p50 - dnsMs - tlsMs));
+            const dnsMs = latest?.dnsMs ?? 0;
+            const tcpMs = latest?.tcpMs ?? 0;
+            const tlsMs = latest?.tlsMs ?? 0;
+            const ttfbMs = latest?.ttfbMs ?? p50;
 
             const okCount = samples.filter((s) => s.ok).length;
             const uptimePct =
-                samples.length > 0 ? Math.round((okCount / samples.length) * 10000) / 100 : 100;
+                samples.length > 0 ? Math.round((okCount / samples.length) * 10000) / 100 : 0;
 
             const trend = samples.slice(-16).map((s) => s.p50);
 
@@ -179,16 +160,14 @@ export function buildLeaderboardRows(
                 regionGroup: target.regionGroup,
                 endpoint: target.endpoint,
                 routePath: target.routePath,
-                subseaCable: target.subseaCable,
-                monthlyCostUsd: target.monthlyCostUsd,
-                costTierLabel: target.costTierLabel,
-                costSpeedScore: computeCostSpeedScore(p50, target.monthlyCostUsd),
+                networkType: target.networkType,
                 color: target.color,
                 p50,
                 p95,
                 avg,
                 min,
                 dnsMs,
+                tcpMs,
                 tlsMs,
                 ttfbMs,
                 uptimePct,
@@ -201,47 +180,26 @@ export function buildLeaderboardRows(
 }
 
 /*
- * DOCU: Computes the KPI tile values from the leaderboard rows
+ * DOCU: Computes the KPI tile values from the leaderboard rows, ignoring rows with no latency
  * @param {LeaderboardRow[]} leaderboard - Rows from buildLeaderboardRows
- * @returns {object} - Fastest SEA row, Singapore mean and trend, SEA and global means, global delta and mean uptime
+ * @returns {object} - Fastest node, APAC, Americas and Europe, and Anycast means, trends and mean uptime
  *
  */
 export function computeKpiMetrics(leaderboard: LeaderboardRow[]) {
-    const seaRows = leaderboard.filter((r) => r.regionGroup === "sea");
-    const fastestSea = seaRows[0] ?? leaderboard[0];
+    const healthyRows = leaderboard.filter((r) => r.p50 > 0);
+    const fastestNode = healthyRows[0] ?? leaderboard[0];
 
-    const singaporeRows = leaderboard.filter(
-        (r) =>
-            r.regionCode.toLowerCase().includes("sin") ||
-            r.regionCode.toLowerCase().includes("sgp") ||
-            r.regionCode.toLowerCase().includes("ap-southeast-1") ||
-            r.regionCode.toLowerCase().includes("asia-southeast1")
-    );
+    const meanOf = (rows: LeaderboardRow[]) =>
+        rows.length > 0 ? round1(rows.reduce((sum, r) => sum + r.p50, 0) / rows.length) : 0;
 
-    const avgMnlSin =
-        singaporeRows.length > 0
-            ? round1(singaporeRows.reduce((sum, r) => sum + r.p50, 0) / singaporeRows.length)
-            : 0;
-
-    const sinTrend =
-        singaporeRows[0]?.trend.map((_, idx) =>
-            round1(
-                singaporeRows.reduce((sum, r) => sum + (r.trend[idx] ?? r.p50), 0) /
-                    singaporeRows.length
-            )
+    const trendOf = (rows: LeaderboardRow[]) =>
+        rows[0]?.trend.map((_, idx) =>
+            round1(rows.reduce((sum, r) => sum + (r.trend[idx] ?? r.p50), 0) / rows.length)
         ) ?? [];
 
-    const seaAvg =
-        seaRows.length > 0
-            ? round1(seaRows.reduce((sum, r) => sum + r.p50, 0) / seaRows.length)
-            : 0;
-
-    const globalRows = leaderboard.filter((r) => r.regionGroup === "global");
-    const globalAvg =
-        globalRows.length > 0
-            ? round1(globalRows.reduce((sum, r) => sum + r.p50, 0) / globalRows.length)
-            : 0;
-    const globalDelta = round1(Math.max(0, globalAvg - seaAvg));
+    const apacRows = healthyRows.filter((r) => r.regionGroup === "apac");
+    const westRows = healthyRows.filter((r) => r.regionGroup === "west");
+    const anycastRows = healthyRows.filter((r) => r.regionGroup === "anycast");
 
     const uptimeAvg =
         leaderboard.length > 0
@@ -249,15 +207,15 @@ export function computeKpiMetrics(leaderboard: LeaderboardRow[]) {
                   (leaderboard.reduce((sum, r) => sum + r.uptimePct, 0) / leaderboard.length) *
                       100
               ) / 100
-            : 100;
+            : 0;
 
     return {
-        fastestSea,
-        avgMnlSin,
-        sinTrend,
-        globalDelta,
-        globalAvg,
-        seaAvg,
+        fastestNode,
+        apacAvg: meanOf(apacRows),
+        westAvg: meanOf(westRows),
+        anycastAvg: meanOf(anycastRows),
+        apacTrend: trendOf(apacRows),
+        westTrend: trendOf(westRows),
         uptimeAvg,
     };
 }

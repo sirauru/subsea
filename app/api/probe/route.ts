@@ -1,19 +1,8 @@
 import { NextResponse } from "next/server";
-import { executeLiveProbe } from "@/lib/probeEngine";
+import { executeLiveProbe, isValidationError } from "@/lib/probeEngine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const preferredRegion = "sin1";
-
-const VALIDATION_MARKERS = [
-    "blocked",
-    "permitted",
-    "Invalid URL",
-    "valid URL",
-    "hostname",
-    "restricted",
-    "resolve",
-];
 
 /*
  * DOCU: Runs a live latency probe against the URL in the JSON body
@@ -53,8 +42,9 @@ export async function POST(request: Request) {
         });
     } catch (err) {
         const message = err instanceof Error ? err.message : "Probe request failed.";
-        const isValidationError = VALIDATION_MARKERS.some((marker) => message.includes(marker));
-
-        return NextResponse.json({ error: message }, { status: isValidationError ? 400 : 502 });
+        return NextResponse.json(
+            { error: message },
+            { status: isValidationError(message) ? 400 : 502 }
+        );
     }
 }
