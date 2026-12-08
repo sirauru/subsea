@@ -2,12 +2,16 @@ export const SITE_URL = (process.env.SITE_URL ?? "https://subsea-net.vercel.app"
 
 export const SITE_NAME = "SUBSEA";
 
-export const SITE_TITLE = "SUBSEA — Cloud & Edge Latency Benchmark";
+export const SITE_TITLE = "SUBSEA — Website Latency Test from Asia & Worldwide";
 
 export const SITE_DESCRIPTION =
-    "Live latency benchmark for cloud and edge routes. Measure real DNS, TCP, TLS and HTTP TTFB from a server, your browser and 6 global cities.";
+    "Test any website's DNS, TCP, TLS and TTFB from the Philippines, Singapore, Japan, Australia, the US and Europe, plus your own browser. Free latency benchmark.";
 
 export const SITE_KEYWORDS = [
+    "website latency test",
+    "website speed test from Singapore",
+    "website speed test Asia",
+    "website speed test Philippines",
     "latency benchmark",
     "edge latency",
     "cloud region latency",

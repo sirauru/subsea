@@ -45,6 +45,18 @@ export function round1(value: number): number {
 }
 
 /*
+ * DOCU: Turns the origin stored in the dataset into a readable measurement label
+ * @param {string | undefined} origin - Origin value from the dataset, such as GITHUB RUNNER · US
+ * @returns {string} - Label such as "Measured from GitHub runner, US"
+ *
+ */
+export function formatMeasuredFrom(origin?: string): string {
+    if (!origin) return "Measured from host server";
+    if (origin.startsWith("GITHUB RUNNER")) return "Measured from GitHub runner, US";
+    return `Measured from ${origin.split("·")[0].trim().toLowerCase()}`;
+}
+
+/*
  * DOCU: Returns the runs inside the timeframe window, ending at the latest run. The 30D window merges runs into one averaged run per day
  * @param {BenchmarksDataset} dataset - Full benchmark dataset
  * @param {TimeframeKey} timeframe - 24H, 7D or 30D

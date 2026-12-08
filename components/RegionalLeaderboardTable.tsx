@@ -474,7 +474,7 @@ export function RegionalLeaderboardTable({
                                     </Text>
                                 </Row>
                             </th>
-                            {renderSortableTh("uptimePct", "Uptime", "right")}
+                            {renderSortableTh("uptimePct", "Success Rate", "right")}
                             <th
                                 scope="col"
                                 className="px-2 lg:px-3 py-2 border-b border-[var(--neutral-border-medium)] bg-[var(--surface-background)] whitespace-nowrap select-none text-right"

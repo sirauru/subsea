@@ -80,7 +80,7 @@ export function HeroSection({
                     <p className="text-[11px] leading-[1.4] sm:text-xs md:text-[15px] md:leading-[1.55] text-zinc-400 max-w-[56ch]">
                         <span className="md:hidden">
                             Benchmark real DNS, TLS & HTTP TTFB from this server, your browser, and
-                            6 global cities.
+                            7 countries.
                         </span>
                         <span className="hidden md:inline">
                             Benchmark real HTTP latency, DNS, TCP/TLS, and TTFB from your own
@@ -291,10 +291,10 @@ export function HeroSection({
 
                         <div className="flex flex-col gap-0.5 min-w-0">
                             <span className="text-base sm:text-xl lg:text-2xl font-semibold font-mono tabular-nums text-zinc-100">
-                                {leaderboard.length || 15} Regions
+                                {leaderboard.length || 15} Targets
                             </span>
                             <Text textVariant="body-default-xs" onBackground="neutral-weak">
-                                Live Server + Browser
+                                Probed Every 6h
                             </Text>
                         </div>
                     </div>

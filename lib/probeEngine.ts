@@ -560,7 +560,7 @@ export async function executeLiveProbe(
     };
 }
 
-const DEFAULT_GLOBAL_COUNTRIES = ["US", "DE", "GB", "SG", "JP", "AU"];
+const DEFAULT_GLOBAL_COUNTRIES = ["US", "DE", "GB", "SG", "JP", "AU", "PH"];
 
 interface GlobalpingMeasurementRaw {
     id: string;

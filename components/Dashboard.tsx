@@ -15,7 +15,7 @@ import {
     Text,
 } from "@once-ui-system/core";
 import { Sparkline } from "@once-ui-system/core/data";
-import { buildLeaderboardRows, computeKpiMetrics } from "@/lib/telemetry";
+import { buildLeaderboardRows, computeKpiMetrics, formatMeasuredFrom } from "@/lib/telemetry";
 import type {
     BenchmarksDataset,
     BrowserProbeResult,
@@ -44,12 +44,19 @@ const METHODOLOGY_CARDS = [
     },
     {
         title: "Distributed Globalping Network",
-        body: "Multi-region probes run on real community infrastructure across 6 countries via Globalping, exposing actual ISP ASNs, CDN PoP headers, and zero simulated offsets.",
+        body: "Multi-region probes run on real community infrastructure across 7 countries via Globalping, exposing actual ISP ASNs, CDN PoP headers, and zero simulated offsets.",
     },
     {
         title: "On-Demand Sweep & Flat JSON",
-        body: "All 15 cloud & edge targets can be swept live on demand or every 6 hours via GitHub Actions, storing genuine rolling 30-day history with zero external database.",
+        body: "All 15 cloud & edge targets are probed every 6 hours by a GitHub Actions runner and kept as a rolling 30-day history in a flat JSON file.",
     },
+] as const;
+
+const METHODOLOGY_NOTES = [
+    "Viewpoint: scheduled data is measured from a GitHub Actions runner in the US, so APAC targets look slower than they do from Asia. Use Benchmark Your URL or Global Probes for other locations.",
+    "Sample size: each target gets 3 warm requests per run, so p50 and p95 come from few points. Read them as indicative, not as exact tail latency.",
+    "Targets: AWS rows probe S3 regional endpoints. They show network distance to that region, not the latency of other AWS services.",
+    "Success rate: share of probe runs that returned an HTTP status below 500.",
 ] as const;
 
 export function Dashboard() {
@@ -246,7 +253,7 @@ export function Dashboard() {
                 <HeroSection
                     leaderboard={leaderboard}
                     loading={loading}
-                    serverOrigin={serverOrigin}
+                    serverOrigin={dataset?.origin ?? serverOrigin}
                     onStartProbe={handleScrollToProbe}
                 />
 
@@ -282,7 +289,8 @@ export function Dashboard() {
                 <Column gap="12" fillWidth>
                     <Row fillWidth horizontal="between" vertical="center" wrap gap="8">
                         <Text textVariant="label-default-xs" onBackground="neutral-weak">
-                            Global Baseline Snapshot · {timeframe} Window · Origin: {serverOrigin}
+                            Global Baseline Snapshot · {timeframe} Window ·{" "}
+                            {formatMeasuredFrom(dataset?.origin)}
                         </Text>
                         <Text
                             textVariant="code-default-xs"
@@ -295,7 +303,7 @@ export function Dashboard() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 w-full">
                         <StatTile
-                            label="Fastest Edge Node"
+                            label="Fastest Target (from US runner)"
                             icon="probeBolt"
                             loading={loading}
                             value={
@@ -329,7 +337,7 @@ export function Dashboard() {
                         />
 
                         <StatTile
-                            label="APAC Regional Avg"
+                            label="APAC Avg (from US runner)"
                             icon="edgeGlobe"
                             loading={loading}
                             value={
@@ -387,7 +395,7 @@ export function Dashboard() {
                         />
 
                         <StatTile
-                            label="Active Probe Uptime"
+                            label="Probe Success Rate"
                             icon="shieldCheck"
                             loading={loading}
                             value={
@@ -395,10 +403,10 @@ export function Dashboard() {
                                     {kpis.uptimeAvg ? `${kpis.uptimeAvg.toFixed(2)}%` : "—"}
                                 </span>
                             }
-                            hint={`${leaderboard.length || 15} monitored edge & regional nodes`}
+                            hint={`${leaderboard.length || 15} probed edge & regional targets`}
                             delta={{
-                                label: "Live verified SLA",
-                                tone: "success",
+                                label: "Sampled every 6h",
+                                tone: kpis.uptimeAvg >= 99 ? "success" : "warning",
                             }}
                         />
                     </div>
@@ -452,6 +460,16 @@ export function Dashboard() {
                             </Column>
                         ))}
                     </Grid>
+
+                    <ul className="flex flex-col gap-2 pl-4 list-disc marker:text-zinc-600">
+                        {METHODOLOGY_NOTES.map((note) => (
+                            <li key={note}>
+                                <Text textVariant="body-default-xs" onBackground="neutral-weak">
+                                    {note}
+                                </Text>
+                            </li>
+                        ))}
+                    </ul>
                 </Column>
 
                 <Row

@@ -19,7 +19,7 @@ interface TargetPreset {
     url: string;
 }
 
-const DEFAULT_COUNTRIES = ["US", "DE", "GB", "SG", "JP", "AU"];
+const DEFAULT_COUNTRIES = ["US", "DE", "GB", "SG", "JP", "AU", "PH"];
 
 const BASE_PRESETS: TargetPreset[] = [
     { id: "cf", label: "cloudflare.com", url: "https://cloudflare.com" },
@@ -179,7 +179,7 @@ export function GlobalRegionMatrix({ liveProbe, liveBrowserProbe }: GlobalRegion
                         Global Multi-Region Probe &amp; Your Connection
                     </Heading>
                     <Text textVariant="body-default-s" onBackground="neutral-weak">
-                        Real measurements executed across 6 global cities via Globalping alongside
+                        Real measurements executed across 7 countries via Globalping alongside
                         your browser&apos;s own PerformanceResourceTiming round-trip time.
                     </Text>
                 </Column>
@@ -323,7 +323,7 @@ export function GlobalRegionMatrix({ liveProbe, liveBrowserProbe }: GlobalRegion
             <div className="w-full rounded-[var(--radius-l)] border border-[var(--neutral-border-medium)] bg-[var(--surface-background)] overflow-hidden">
                 {loading ? (
                     <div className="p-4 flex flex-col gap-3">
-                        {Array.from({ length: 6 }, (_, idx) => (
+                        {Array.from({ length: 7 }, (_, idx) => (
                             <div
                                 key={`gp-skel-${idx}`}
                                 className="flex items-center justify-between gap-4 py-2 border-b last:border-b-0 border-[var(--neutral-border-weak)]"
@@ -338,8 +338,8 @@ export function GlobalRegionMatrix({ liveProbe, liveBrowserProbe }: GlobalRegion
                     <Column center padding="24" gap="8">
                         <Globe className="h-5 w-5 text-zinc-500" />
                         <Text textVariant="body-default-s" onBackground="neutral-weak">
-                            Run a global check to view real DNS, TCP, TLS, and HTTP TTFB across 6
-                            continents.
+                            Run a global check to view real DNS, TCP, TLS, and HTTP TTFB across 7
+                            countries.
                         </Text>
                     </Column>
                 ) : (

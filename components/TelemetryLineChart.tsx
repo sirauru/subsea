@@ -21,7 +21,7 @@ import {
     YAxis,
 } from "recharts";
 import type { BenchmarksDataset, TimeframeKey } from "@/types/telemetry";
-import { filterRunsByTimeframe, resolveSeriesColor } from "@/lib/telemetry";
+import { filterRunsByTimeframe, formatMeasuredFrom, resolveSeriesColor } from "@/lib/telemetry";
 import { useAudioFeedback } from "./AudioFeedbackProvider";
 
 type SeriesScope = "core" | "providers" | "apac" | "all";
@@ -238,8 +238,8 @@ export function TelemetryLineChart({
                         Regional Latency Time-Series
                     </Heading>
                     <Text textVariant="body-default-s" onBackground="neutral-weak">
-                        Live HTTP p50 across Global Anycast providers, North America, Europe, and
-                        APAC ({dataset?.origin ?? "Host Server"}).
+                        HTTP p50 sampled every 6 hours across Global Anycast providers, North America, Europe, and
+                        APAC. {formatMeasuredFrom(dataset?.origin)}.
                     </Text>
                 </Column>
 
