@@ -1,4 +1,6 @@
 import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import { performance } from "node:perf_hooks";
@@ -438,6 +440,98 @@ function round1(n: number): number {
     return Math.round(n * 10) / 10;
 }
 
+const MAX_DRAIN_BYTES = 256 * 1024;
+
+/*
+ * DOCU: Creates a keep-alive HTTP(S) agent pinned to one validated IP address, avoiding a second hostname resolution
+ * @param {string} protocol - "http:" or "https:"
+ * @param {string} resolvedIp - Public IP address returned by assertPublicTarget
+ * @returns {http.Agent} - Agent bound to that IP, call destroy() on it after the probe
+ *
+ */
+function createPinnedAgent(protocol: string, resolvedIp: string): http.Agent {
+    const family = net.isIPv6(resolvedIp) ? 6 : 4;
+
+    const lookup: net.LookupFunction = (_hostname, options, callback) => {
+        if (options.all) {
+            callback(null, [{ address: resolvedIp, family }]);
+            return;
+        }
+        callback(null, resolvedIp, family);
+    };
+
+    const agentOptions = { keepAlive: true, maxSockets: 1, lookup };
+
+    return protocol === "https:"
+        ? new https.Agent(agentOptions)
+        : new http.Agent(agentOptions);
+}
+
+/*
+ * DOCU: Sends a pinned GET request and times response headers
+ * @param {string} targetUrl - Validated URL
+ * @param {http.Agent} agent - Agent from createPinnedAgent
+ * @returns {Promise<{ ms: number; status: number; headers: Headers }>} - Time to first byte, HTTP status and response headers
+ * @throws {Error} - Network failure or 8 second timeout
+ *
+ */
+function requestPinned(
+    targetUrl: string,
+    agent: http.Agent
+): Promise<{ ms: number; status: number; headers: Headers }> {
+    const parsed = new URL(targetUrl);
+    const transport = parsed.protocol === "https:" ? https : http;
+
+    return new Promise((resolve, reject) => {
+        const start = performance.now();
+
+        const req = transport.request(
+            {
+                protocol: parsed.protocol,
+                hostname: parsed.hostname.replace(/^\[|\]$/g, ""),
+                port: parsed.port || undefined,
+                path: `${parsed.pathname}${parsed.search}`,
+                method: "GET",
+                agent,
+                signal: AbortSignal.timeout(8000),
+                headers: {
+                    "User-Agent": "SubseaProbe/2.0",
+                    Accept: "*/*",
+                },
+            },
+            (res) => {
+                const ms = round1(performance.now() - start);
+                const status = res.statusCode ?? 0;
+
+                const headers = new Headers();
+                for (const [key, value] of Object.entries(res.headers)) {
+                    if (Array.isArray(value)) headers.set(key, value.join(", "));
+                    else if (typeof value === "string") headers.set(key, value);
+                }
+
+                let received = 0;
+                let done = false;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    resolve({ ms, status, headers });
+                };
+
+                res.on("data", (chunk: Buffer) => {
+                    received += chunk.length;
+                    if (received > MAX_DRAIN_BYTES) res.destroy();
+                });
+                res.on("end", finish);
+                res.on("close", finish);
+                res.on("error", finish);
+            }
+        );
+
+        req.on("error", reject);
+        req.end();
+    });
+}
+
 function extractSafeHeaders(headers: Headers): Record<string, string> {
     const safe: Record<string, string> = {};
     for (const key of SAFE_HEADER_ALLOWLIST) {
@@ -449,43 +543,7 @@ function extractSafeHeaders(headers: Headers): Record<string, string> {
     return safe;
 }
 
-/*
- * DOCU: Sends one GET request and times the wait for response headers
- * @param {string} targetUrl - Validated URL
- * @returns {Promise<{ ms: number; status: number; headers: Headers }>} - Time to first byte, HTTP status and response headers
- * @throws {Error} - Network failure or 8 second timeout
- *
- */
-async function singleHttpProbe(targetUrl: string): Promise<{
-    ms: number;
-    status: number;
-    headers: Headers;
-}> {
-    const start = performance.now();
-    const res = await fetch(targetUrl, {
-        method: "GET",
-        cache: "no-store",
-        redirect: "manual",
-        signal: AbortSignal.timeout(8000),
-        headers: {
-            "User-Agent": "SubseaProbe/2.0",
-            Accept: "*/*",
-        },
-    });
-    const ttfb = performance.now() - start;
-
-    try {
-        await res.body?.cancel();
-    } catch {
-        // Empty responses can fail on stream cancel
-    }
-
-    return {
-        ms: round1(ttfb),
-        status: res.status,
-        headers: res.headers,
-    };
-}
+type PinnedResponse = Awaited<ReturnType<typeof requestPinned>>;
 
 /*
  * DOCU: Validates the target, runs 1 cold request and up to 5 warm requests, then computes stats
@@ -506,7 +564,20 @@ export async function executeLiveProbe(
     const { tcpMs, tlsMs } = await measureTcpAndTls(parsed, resolvedIp);
     const samplesCount = Math.max(1, Math.min(5, Math.floor(Number(requestedSamples) || 3)));
 
-    const cold = await singleHttpProbe(parsed.toString());
+    const targetUrl = parsed.toString();
+    const agent = createPinnedAgent(parsed.protocol, resolvedIp);
+    let cold: PinnedResponse;
+    const warmResponses: PinnedResponse[] = [];
+
+    try {
+        cold = await requestPinned(targetUrl, agent);
+        for (let i = 1; i <= samplesCount; i++) {
+            warmResponses.push(await requestPinned(targetUrl, agent));
+        }
+    } finally {
+        agent.destroy();
+    }
+
     const samples: ProbeSampleResult[] = [
         {
             index: 0,
@@ -514,22 +585,17 @@ export async function executeLiveProbe(
             ms: cold.ms,
             status: cold.status,
         },
-    ];
-
-    let latestHeaders = cold.headers;
-    let latestStatus = cold.status;
-
-    for (let i = 1; i <= samplesCount; i++) {
-        const warm = await singleHttpProbe(parsed.toString());
-        samples.push({
-            index: i,
-            kind: "warm",
+        ...warmResponses.map((warm, idx) => ({
+            index: idx + 1,
+            kind: "warm" as const,
             ms: warm.ms,
             status: warm.status,
-        });
-        latestHeaders = warm.headers;
-        latestStatus = warm.status;
-    }
+        })),
+    ];
+
+    const lastResponse = warmResponses[warmResponses.length - 1] ?? cold;
+    const latestHeaders = lastResponse.headers;
+    const latestStatus = lastResponse.status;
 
     const warmTimings = samples
         .filter((s) => s.kind === "warm")

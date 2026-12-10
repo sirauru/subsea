@@ -8,12 +8,18 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: benchmark
+  cancel-in-progress: false
+
 jobs:
   benchmark:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -33,8 +39,21 @@ jobs:
             echo "No telemetry changes detected."
             exit 0
           fi
+
+          BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "$BOT_EMAIL"
           git add data/benchmarks.json
-          git commit -m "chore(telemetry): update 6h edge latency benchmarks"
-          git push
+
+          LAST_AUTHOR_EMAIL=$(git log -1 --format='%ae')
+          LAST_FILES=$(git show --name-only --format= HEAD)
+
+          if [ "$LAST_AUTHOR_EMAIL" = "$BOT_EMAIL" ] && [ "$LAST_FILES" = "data/benchmarks.json" ]; then
+            echo "Previous commit is a bot telemetry commit. Amending."
+            git commit --amend --no-edit --reset-author
+            git push --force-with-lease="${GITHUB_REF_NAME}:${GITHUB_SHA}" origin "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo "Latest commit is not a bot telemetry commit. Creating a new commit."
+            git commit -m "chore(telemetry): update 6h edge latency benchmarks"
+            git push
+          fi

@@ -119,9 +119,9 @@ The probe endpoints send requests to URLs typed by visitors, so every target is 
 | Ports | Only 80, 443, 8080, and 8443 |
 | Hostnames | `localhost`, `.local`, `.internal`, `.arpa`, and cloud metadata hosts are blocked |
 | IP ranges | Private, loopback, link-local, carrier-grade NAT, documentation, multicast, and reserved ranges are blocked for IPv4 and IPv6, including IPv4-mapped IPv6 |
-| DNS check | The hostname is resolved on the server and every returned address must be public |
+| DNS check | The hostname is resolved once on the server and every returned address must be public. Requests then connect to that validated address, so the hostname is never resolved a second time |
 | Redirects | Not followed |
-| Response body | Cancelled after the headers arrive, never downloaded |
+| Response body | Read for at most 256 KB so the connection can be reused, then dropped. The body is never returned or stored |
 | Response headers | Only an allowlist of CDN and edge headers is returned, each cut to 120 characters |
 | Input size | URL length, sample count, and country list are clamped |
 
@@ -152,7 +152,7 @@ Canonical, Open Graph, sitemap, and robots URLs are built from `SITE_URL`, with 
 | Server time | 60 seconds for Live Sweep, 30 seconds for Global Probe |
 | History retention | 30 days |
 
-There is no per-visitor rate limit yet. See Known limits.
+There is no per-visitor rate limit on the probe routes.
 
 ## Architecture
 
@@ -161,7 +161,7 @@ flowchart LR
     subgraph Scheduled
         A[GitHub Actions, every 6h] --> B[scripts/run-benchmarks.ts]
         B --> C[data/benchmarks.json]
-        C --> D[Commit and push]
+        C --> D[Commit or amend, then push]
         D --> E[Vercel redeploy]
     end
 
@@ -180,9 +180,9 @@ flowchart LR
     L --> O[Per-node results]
 ```
 
-**Scheduled data.** A cron job runs `scripts/run-benchmarks.ts` every 6 hours. It probes the 15 targets one at a time, so probes do not compete for bandwidth, then appends the run to `data/benchmarks.json`, drops runs older than 30 days, and commits the file. The push triggers a Vercel deploy, and `GET /api/benchmarks` serves the new file.
+**Scheduled data.** A cron job runs `scripts/run-benchmarks.ts` every 6 hours. It probes the 15 targets one at a time, so probes do not compete for bandwidth, then appends the run to `data/benchmarks.json`, drops runs older than 30 days, and commits the file. When the latest commit is already a bot telemetry commit, the job amends it and force-pushes with a lease, so history keeps one bot commit. The push triggers a Vercel deploy, and `GET /api/benchmarks` serves the new file.
 
-**Server probe.** `POST /api/probe` validates the URL, checks that the hostname resolves to public addresses, times DNS, TCP, and TLS, then sends 1 cold and 1 to 5 warm requests and computes min, mean, p50, p95, and max.
+**Server probe.** `POST /api/probe` validates the URL, checks that the hostname resolves to public addresses, times DNS, TCP, and TLS, then sends 1 cold and 1 to 5 warm requests to that same validated address and computes min, mean, p50, p95, and max.
 
 **Browser probe.** The browser runs its own cold and warm requests with `fetch` in `no-cors` mode and reads `PerformanceResourceTiming`, so the number reflects the visitor's own device and ISP.
 
@@ -192,10 +192,12 @@ flowchart LR
 
 | Decision | Why | Trade-off |
 | --- | --- | --- |
-| Flat JSON file in the repo instead of a database | No external service, no cost, and every data point is versioned in git | About 120 bot commits a month, and the file cannot be written at runtime on Vercel |
+| Flat JSON file in the repo instead of a database | No external service and no cost, and the 30-day history ships with each deploy | The file cannot be written at runtime on Vercel, and the data is not queryable |
+| Bot amends its previous commit and force-pushes | One bot commit in history instead of about 120 a month, so clones stay small | Old versions of the data file are not kept in git, and a local `git pull` needs a rebase |
 | GitHub Actions as the scheduler | Free, and it can commit results back to the repo | Runs from a US datacenter, so the viewpoint is fixed |
 | Globalping for distributed probes | Real community nodes in several countries without running any infrastructure | Nodes are mostly datacenters, and availability varies |
 | Browser timing next to server timing | Shows the visitor's real connection, which no server can see | Cross-origin pages hide detailed timings, so only total duration is used |
+| Requests pinned to the validated IP | The hostname is never resolved a second time, so a hostile DNS server cannot swap in a private address after the check | Uses Node's `http` and `https` modules instead of `fetch`, so requests are HTTP/1.1 only |
 | Server function pinned to Singapore (`sin1`) | Gives the live server probe an Asia-Pacific viewpoint | One fixed server location |
 | p50 as the headline number | A median is not pulled around by a single slow request | With few samples, p95 is close to the slowest sample |
 | Cold and warm requests kept separate | The first request pays for connection setup, later ones show steady latency | Cold numbers vary more between runs |
@@ -209,11 +211,13 @@ flowchart LR
 - **Success rate is not uptime.** It is the share of probe runs that returned an HTTP status below 500, sampled every 6 hours.
 - **S3 endpoints.** AWS rows measure the S3 regional endpoint, which shows network distance to a region, not other AWS services.
 - **Live Sweep is not saved on Vercel.** The filesystem is read-only at runtime, so a sweep is shown to the current visitor only. Saving works when running locally.
-- **Connection phases are separate.** DNS, TCP, and TLS are timed on their own socket, and the HTTP samples use `fetch` with its own connections. The phases and the TTFB samples are not from the same connection.
+- **Connection phases are separate.** DNS, TCP, and TLS are timed on their own socket, and the HTTP samples use a separate pooled connection. The phases and the TTFB samples are not from the same connection.
 - **Browser probe limits.** Requests use `no-cors`, so status codes are not readable, and detailed timing fields are hidden for cross-origin pages. Ad blockers, CSP, or network policy can block the request.
 - **Globalping.** One sample per node, so a one-off spike, such as a single slow TCP connect, can appear in a row. Nodes can be offline at any time, and the public API has usage limits.
 - **Error mapping.** The probe routes decide between `400` and `502` by matching words in the error message.
-- **Commit history.** The scheduled job adds about 4 commits a day.
+- **HTTP/1.1 only.** The server probe uses Node's `http` and `https` modules, so sites that prefer HTTP/2 are measured over HTTP/1.1.
+- **Large responses.** A response body over 256 KB is dropped and the connection closes, so the next sample reconnects and its warm number can read slightly high.
+- **Rewritten history.** The scheduled job amends its own previous commit and force-pushes with a lease, so old versions of the data file are not kept in git. Branch rules that block force pushes make the job fail.
 
 ## Privacy
 
@@ -228,7 +232,7 @@ There are no accounts, no database, and no profiles. URLs typed into the probe f
 | UI | Once UI, Tailwind CSS, Lucide icons |
 | Charts | Recharts, Once UI data components |
 | Motion and sound | Motion, Cuelume audio cues |
-| Probing | Node `dns`, `net`, `tls`, and `fetch` for the server probe, Resource Timing for the browser probe |
+| Probing | Node `dns`, `net`, `tls`, `http`, and `https` for the server probe, Resource Timing for the browser probe |
 | Distributed probes | Globalping public API |
 | Scheduling | GitHub Actions |
 | Hosting | Vercel, function region `sin1` |
@@ -279,9 +283,12 @@ The workflow in `.github/workflows/benchmark.yml` runs every 6 hours and can be 
 3. Connect the repository to Vercel so each bot commit triggers a deploy.
 
 > [!WARNING]
-> Without read and write workflow permissions, the commit step fails and the data never updates. GitHub can also pause scheduled workflows after 60 days without repository activity, so check the Actions tab now and then.
+> Without read and write workflow permissions, the commit step fails and the data never updates. Branch rules that block force pushes cause the same failure. GitHub can also pause scheduled workflows after 60 days without repository activity, so check the Actions tab now and then.
 
-The job probes all targets, updates `data/benchmarks.json`, and commits it as `github-actions[bot]`. Runs started in GitHub Actions are labeled `GITHUB RUNNER · US`.
+The job probes all targets, updates `data/benchmarks.json`, and commits it as `github-actions[bot]`. If the latest commit on the branch is already a bot telemetry commit, the job amends it and force-pushes with a lease. If anything else is on top, it adds a new bot commit. Runs started in GitHub Actions are labeled `GITHUB RUNNER · US`.
+
+> [!NOTE]
+> The bot rewrites its own commit, so a local `git pull` can fail. Use `git fetch`, then `git rebase origin/main`. Do not commit `data/benchmarks.json` by hand.
 
 To run it locally:
 
@@ -345,6 +352,7 @@ scripts/
   run-benchmarks.ts         Scheduled benchmark script
 types/
   telemetry.ts              Shared TypeScript types
+vercel.json                 Function region (sin1)
 ```
 
 </details>
