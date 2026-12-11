@@ -363,7 +363,7 @@ export function TelemetryLineChart({
                                     tick={<EdgeAwareTick />}
                                     tickLine={false}
                                     axisLine={{ stroke: "rgba(255,255,255,0.08)" }}
-                                    minTickGap={36}
+                                    minTickGap={72}
                                 />
 
                                 <YAxis
